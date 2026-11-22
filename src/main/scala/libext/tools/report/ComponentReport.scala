@@ -1,4 +1,4 @@
-package libext.toos.report
+package libext.tools.report
 
 import spinal.core._
 import spinal.core.internals.InitAssignmentStatement
