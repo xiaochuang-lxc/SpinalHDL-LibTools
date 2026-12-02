@@ -58,4 +58,47 @@ class BitMapTest extends FunSuite {
       dut.check(dut.got.size == 1024, s"反压下仍应输出全部 1024 指针, got ${dut.got.size}")
     }
   }
+
+  /** release-before-reissue 闭环：首轮初始信用 W/entry；后续每 entry 仅在对应 release 到达后复用。
+    * release 不携带 entry ID，但释放序=消耗序（单 RAM rotate 序 / 双 RAM clr 扫描序），第 k 笔 release 对应 entry k%depth。
+    * 驱动每拍先读 release 快照恢复信用，再按信用发一笔（写入下一沿被采样，严格晚于 release fire 沿）。 */
+  test("release flow-control reuse") {
+    dutCompiled.doSim { dut =>
+      SimTimeout(300000) // 30000 周期（4 轮×1024 笔 + 排空裕量）
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      fork(dut.availMon()); fork(dut.releaseMon())
+      val target = 4096 // 4 轮全量复用
+      fork {
+        val entryCredit = Array.fill(cfg.depth)(cfg.ramDataWidth) // 首轮初始信用（D6：首轮不受 release 约束）
+        var relIdx = 0
+        var next = 0
+        var sentTotal = 0
+        while (sentTotal < target) {
+          dut.clockDomain.waitSampling()
+          if (dut.io.release.valid.toBoolean) {
+            entryCredit(relIdx % cfg.depth) += dut.io.release.payload.toInt
+            relIdx += 1
+          }
+          val e = next / cfg.ramDataWidth
+          if (entryCredit(e) > 0) {
+            entryCredit(e) -= 1
+            dut.io.cmpl.payload #= next
+            dut.io.cmpl.valid #= true
+            dut.sent += next
+            next = (next + 1) % cfg.bitmapNum
+            sentTotal += 1
+          } else {
+            dut.io.cmpl.valid #= false
+          }
+        }
+        dut.clockDomain.waitSampling() // 让最后一笔写入被采样，再拉低（同沿入队 true+false 会被 flush 覆盖丢笔）
+        dut.io.cmpl.valid #= false
+      }
+      dut.clockDomain.waitSampling(12000)
+      dut.check(dut.sent.size == target, s"应发送 $target 笔, got ${dut.sent.size}")
+      dut.check(dut.got.size == target, s"闭环复用仍应保序输出全部 $target 指针, got ${dut.got.size}")
+      dut.check(dut.released.sum == target, s"release 累计应等于完成总数 $target, got ${dut.released.sum}")
+    }
+  }
 }
