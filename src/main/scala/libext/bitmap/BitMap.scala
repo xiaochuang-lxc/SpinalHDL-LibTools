@@ -124,30 +124,26 @@ class BitMap(val config: BitMapConfig) extends Component {
   when(init_last_wr) { init_done_reg := True }
   io.init_done := init_done_reg
 
-  /*** dump 串行化查询（D9：统一走 RAM0 读，读回拍 OR buffer 位判定命中 p/b；无旁路/在途判定，一次一个同序） ***/
+  /*** dump 查询（D9：直接参与 RAM0 读仲裁，统一 3 拍读回天然按 fire 序返回，无需 outstanding 串行化；读回 OR buffer 位） ***/
   val dump_event = dumpEn generate Stream(UInt(addrW bits))
   if (dumpEn) {
-    val dump_addr      = io.dump.payload(ptrW - 1 downto idxW)
-    val dump_index     = io.dump.payload(0, idxW bits)
-    val dump_busy      = RegInit(False)
-    io.dump.ready := !dump_busy
-    val dump_fire      = io.dump.fire
-    val dump_addr_cap  = Reg(UInt(addrW bits)) init (0)
-    val dump_index_cap = Reg(UInt(idxW bits)) init (0)
-    when(dump_fire) { dump_addr_cap := dump_addr; dump_index_cap := dump_index }
-    // 统一 RAM 读：pending 保持到 fire
-    val dump_rd_pending = RegInit(False)
-    when(dump_fire) { dump_rd_pending := True } elsewhen (dump_event.fire) { dump_rd_pending := False }
-    dump_event.valid   := dump_rd_pending
-    dump_event.payload := dump_addr_cap
-    val dump_rd_done   = Delay(dump_event.fire, 3, init = False)
-    when(dump_rd_done) { dump_busy := False } elsewhen (dump_fire) { dump_busy := True }
-    io.dumpRsp.valid   := dump_rd_done
-    // 读回拍判定命中 p/b：RAM 数据 OR buffer 位（cmpl 命中只置 buffer 不写 RAM；dump_addr_cap/index_cap 事务期间稳定）
-    val dump_buf_hit_p = dump_addr_cap === primary_addr
-    val dump_buf_hit_b = dump_addr_cap === backup_addr
-    val dump_buf_bit   = dump_buf_hit_p ? primary_bitmap(dump_index_cap) | (dump_buf_hit_b ? backup_bitmap(dump_index_cap) | False)
-    io.dumpRsp.payload := ram0.io.rdata.payload(dump_index_cap) | dump_buf_bit
+    val dump_addr  = io.dump.payload(ptrW - 1 downto idxW)
+    val dump_index = io.dump.payload(0, idxW bits)
+    // dump 指令译码后直接参与调度（最低优先级）
+    dump_event.valid   := io.dump.valid
+    dump_event.payload := dump_addr
+    io.dump.ready      := dump_event.ready
+    val dump_fire    = dump_event.fire
+    val dump_rd_done = Delay(dump_fire, 3, init = False)
+    // Delay 移位链每拍采样，fire+3 拍自然持有 fire 拍的 addr/index，无需显式锁存
+    val dump_addr_d  = Delay(dump_addr, 3)
+    val dump_index_d = Delay(dump_index, 3)
+    io.dumpRsp.valid := dump_rd_done
+    // 读回拍判定命中 p/b：RAM 数据 OR buffer 位（cmpl 命中只置 buffer 不写 RAM）
+    val dump_buf_hit_p = dump_addr_d === primary_addr
+    val dump_buf_hit_b = dump_addr_d === backup_addr
+    val dump_buf_bit   = dump_buf_hit_p ? primary_bitmap(dump_index_d) | (dump_buf_hit_b ? backup_bitmap(dump_index_d) | False)
+    io.dumpRsp.payload := ram0.io.rdata.payload(dump_index_d) | dump_buf_bit
   }
 
   /*** 读仲裁（lowerFirst=低 index 高优先级；dump 末位最低，统一走 RAM0） ***/

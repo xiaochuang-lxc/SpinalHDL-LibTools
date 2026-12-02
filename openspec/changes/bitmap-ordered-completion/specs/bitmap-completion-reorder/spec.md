@@ -86,7 +86,7 @@ primary/backup buffer SHALL 在各自当前 entry 的全部指针均已输出后
 - **THEN** 两源经仲裁（可 lowerFirst）汇聚到 RAM0 读口，串行发起
 
 ### Requirement: dump 状态查询
-当 `dumpEn` 使能时，模块 SHALL 提供 `dump` 输入（Stream，payload 为待查询指针）与对应输出（Flow，payload 为该指针当前状态 0/1）。查询 SHALL 统一串行化（一次一个）并**统一经 RAM0 读**（优先级最低），读回拍输出 `RAM 数据 | buffer 位（若查询地址仍命中当前 primary/backup）`，输出 Flow MUST 与查询严格同序。`dumpEn` 关闭时 SHALL 不生成该端口。
+当 `dumpEn` 使能时，模块 SHALL 提供 `dump` 输入（Stream，payload 为待查询指针）与对应输出（Flow，payload 为该指针当前状态 0/1）。dump 指令 SHALL 译码后直接参与 RAM0 读仲裁（优先级最低），**统一 3 拍 RAM 读延迟使输出 Flow 天然与查询同序**（无需 outstanding 串行化）；读回拍输出 `RAM 数据 | buffer 位（若查询地址仍命中当前 primary/backup）`。`dumpEn` 关闭时 SHALL 不生成该端口。
 
 #### Scenario: 命中缓冲读回 OR
 - **WHEN** `dump` 查询指针所在 entry 正由 buffer 承接（residency 位由 cmpl 命中只置 buffer 不写 RAM）
@@ -97,8 +97,8 @@ primary/backup buffer SHALL 在各自当前 entry 的全部指针均已输出后
 - **THEN** 经 RAM0 读返回该 bit 状态（buffer 位为 0），读请求优先级低于 fetch
 
 #### Scenario: 输出与查询同序
-- **WHEN** 连续发起多个 `dump` 查询（含命中与非命中混合）
-- **THEN** 串行化处理，输出 Flow 按查询顺序返回，统一 RAM 读延迟一致不乱序
+- **WHEN** 连续发起多个 `dump` 查询（含命中与非命中混合，流水多笔在途）
+- **THEN** 统一 RAM 读延迟，读回按 fire 序返回，输出 Flow 与查询顺序一致，各读回 Delay 对齐各自 fire 拍 addr/index
 
 ### Requirement: 上电初始化
 模块 SHALL 在上电时以先读后写方式将全部 RAM entry 清 0，完成后置位 `init_done`（单比特）。init 期间 `cmpl`/`dump` SHALL 由外部以 `init_done` 门控，模块内部不缓冲。

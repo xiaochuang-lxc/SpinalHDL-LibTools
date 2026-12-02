@@ -62,13 +62,12 @@ cmpl 写与 clear 写均源自 RAM1 串行读回（同 latency=3），不可能�
 - **depth=2 边界**：incoming 地址回绕等于旧地址寄存器，轮换拍 cmpl 判 hit；故轮换拍装载保留命中位（`(cmpl.valid && hit) ? oh | 0`）防丢。depth≥3 轮换拍命中旧地址属契约外，该条件自然清 0。保留逻辑在 buffer 装载 mux，不在 cmpl→arbiter 关键路径。
 - 备选：next_addr anticipate（命中直接进 buffer，不依赖 bypass）——正确但多一级组合逻辑、时序较差，否决。
 
-### D9: dump 统一走 RAM0 读 + 读回 OR buffer（简化）
-dump 查询统一串行化（一次一个），**统一走 RAM0 读**（双 RAM 下 dump 从 RAM1 改挂 RAM0，与 fetch 共仲裁、最低优先级；两份镜像同数据，且统一单/双模式 rdata 源为 ram0）。读回拍判定命中 p/b：`dumpRsp = ram0.rdata[index] | buffer位(若 dump_addr 仍命中当前 p/b)`。
-- **取消旁路快路径与 inflight 判定**：永远读 RAM（有内容）不会旁路到 fetch 窗口内的空 buffer 返回假 0；residency 位（cmpl 命中只置 buffer 不写 RAM）由读回拍 OR buffer 位捕获。故 primary_inflight/backup_inflight/dump_pending/dump_bypass/旁路打拍均删除，History(fire,4) 退化为 Delay(fire,3)（仅 read_finished 恒需）。
-- **正确性**：resident entry 的 RAM 位 ⊆ buffer 位（fetch 读回已装载；单 RAM fetch 写 0 后 RAM=0，双 RAM fetch 前 miss cmpl 的 RMW 位留到 clr 才清但必已装载进 buffer），OR 幂等→结果=buffer 值；miss entry buffer 位=0→ram 位；fetch 窗口读 RAM OR buffer 累积位无假 0。dump_addr_cap/index_cap 事务期间稳定，读回拍直接取用。
-- **代价**：dump  latency 恒为 RAM 读（3 拍+仲裁等待），失去旁路 1 拍快路径；dump 与 fetch 共 RAM0 读口（观测类报文可接受）。输出 Flow 与查询严格同序。`dumpEn=false` 不生成端口。
-- 理由：串行化（一次一个）保证无 tag 的 `Flow(Bool)` 输出与查询严格同序，外部按序配对不失；统一 RAM 读消除旁路/读回两路径延迟不一致与 fetch 窗口假 0 风险，逻辑最简。
-- 备选：保留旁路快路径（resident 命中 1 拍返回）+ inflight 判定防假 0——延迟低但需 inflight/History/旁路打拍多套逻辑；取统一 RAM 读更简，dump 为观测类报文不追求极低延迟，否决。
+### D9: dump 直接参与 RAM0 读仲裁 + 读回 OR buffer（流水按序）
+dump 指令译码（ptr→entry addr）后**直接参与 RAM0 读仲裁**（最低优先级，与 fetch 共口；双 RAM 两份镜像同数据，统一单/双 rdata 源为 ram0），**不做 outstanding 串行化**。统一 3 拍 RAM 读延迟，读回按 fire 序返回→无 tag 的 Flow(Bool) 天然与查询同序。读回拍 `dumpRsp = ram0.rdata[index_d] | buffer位(若 addr_d 仍命中当前 p/b)`。
+- **无旁路/inflight/串行化状态机**：永远读 RAM（有内容）不会旁路到 fetch 窗口空 buffer 返回假 0；residency 位（cmpl 命中只置 buffer 不写 RAM）由读回 OR buffer 捕获。dump_busy/dump_rd_pending/dump_addr_cap/index_cap 全删——dump_fire 经 Delay(3) 标 dumpRsp.valid，dump_addr/index 经 Delay(3) 对齐读回（移位链每拍采样，fire+3 自然持有 fire 拍值，无需显式锁存）。
+- **正确性**：resident entry RAM 位 ⊆ buffer 位（fetch 已装载），OR 幂等=buffer 值；miss entry buffer 位=0→ram 位；fetch 窗口读 RAM OR buffer 累积位无假 0。流水多笔在途，各读回 Delay 对齐各自 fire 拍 addr/index，按序配对。
+- **演进教训**：outstanding=1 串行化原是 bypass 时代为消除“旁路 1 拍 vs RAM 读 3 拍”延迟混序而设；统一 RAM 读后延迟一致、流水天然按序，串行化理由消失→其 busy/pending/cap 状态机为遗留过度设计，应随 bypass 删除一并移除。
+- 代价：dump 延迟恒 3 拍+仲裁等待（无旁路 1 拍快路径）；与 fetch 共 RAM0 读口（观测类可接受）。`dumpEn=false` 不生成端口。
 
 ### D10: init 独立扫描引擎（实现回写）
 上电先读后写 0 全部 entry，完成拉 init_done。采用独立 init 扫描引擎：`init_addr` 遍历 0..depth-1，`init_read` 并入读仲裁（单 RAM 接 ram0、双 RAM 接 ram1，优先级最高），读回写 0；`init_done` 在末次写 0 完成后经寄存器置位（不依赖 WriteFirst bypass）。init 期间 cmpl/dump 外部 init_done 门控。
