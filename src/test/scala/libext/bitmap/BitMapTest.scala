@@ -224,4 +224,33 @@ class BitMapTest extends FunSuite {
       dut.check(dut.got.size == 1024, s"dump 干扰下 avail 仍应保序输出 1024, got ${dut.got.size}")
     }
   }
+
+  /** init 回归：早期不 done、完成后全 RAM 清 0（单 RAM）。 */
+  test("init clears ram and asserts done") {
+    dutCompiled.doSim { dut =>
+      SimTimeout(100000) // 10000 周期
+      dut.init(); dut.clockDomain.forkStimulus(10)
+      dut.clockDomain.waitSampling(20)
+      dut.check(!dut.io.init_done.toBoolean, "init 早期（20 拍 < depth64 扫描）不应 done")
+      dut.clockDomain.waitSampling(2048)
+      dut.check(dut.io.init_done.toBoolean, "init 应完成")
+      for (a <- 0 until dut.config.depth) {
+        dut.check(getBigInt(dut.ram0.mem, a) == 0, s"RAM[$a] 应清 0")
+      }
+    }
+  }
+
+  /** init 回归（双 RAM）：两份镜像均清 0。 */
+  test("init clears both rams dual") {
+    dualCompiled.doSim { dut =>
+      SimTimeout(100000)
+      dut.init(); dut.clockDomain.forkStimulus(10)
+      dut.clockDomain.waitSampling(2048)
+      dut.check(dut.io.init_done.toBoolean, "双 RAM init 应完成")
+      for (a <- 0 until dut.config.depth) {
+        dut.check(getBigInt(dut.ram0.mem, a) == 0, s"ram0[$a] 应清 0")
+        dut.check(getBigInt(dut.ram1.mem, a) == 0, s"ram1[$a] 应清 0")
+      }
+    }
+  }
 }
