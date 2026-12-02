@@ -16,6 +16,13 @@ class BitMapTest extends FunSuite {
     .withIVerilog.withWave.compile(new BitMapSimEnv(BitMapConfig(1024, 16, dualRamEn = true)))
   lazy val dumpCompiled = SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
     .withIVerilog.withWave.compile(new BitMapSimEnv(BitMapConfig(1024, 16, dumpEn = true)))
+  // DE parked 边界变体：depth=2（回绕==旧地址）、小 W 非 2 幂 depth（早轮换/显式回绕）
+  lazy val depth2Single = SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
+    .withIVerilog.withWave.compile(new BitMapSimEnv(BitMapConfig(4, 2)))
+  lazy val depth2Dual = SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
+    .withIVerilog.withWave.compile(new BitMapSimEnv(BitMapConfig(4, 2, dualRamEn = true, dumpEn = true)))
+  lazy val smallWCompiled = SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
+    .withIVerilog.withWave.compile(new BitMapSimEnv(BitMapConfig(6, 2, dualRamEn = true, dumpEn = true)))
 
   /** 信用闭环驱动：按 order 序列发送，每 entry 初始信用 W，第 k 笔 release 恢复 entry k%depth 信用 W。
     * 每拍先读 release 快照恢复信用再按信用发一笔（写入下一沿被采样，严格晚于 release fire 沿）。 */
@@ -310,6 +317,70 @@ class BitMapTest extends FunSuite {
       dut.clockDomain.waitSampling(4096)
       println(s"[violation] 违约早复用：got=${dut.got.size}/32，released=${dut.released.sum}（预期丢 bit 停输出）")
       dut.check(dut.got.size < 32, s"契约违例早复用应暴露丢 bit（第二轮无法全输出）, got ${dut.got.size}")
+    }
+  }
+
+  /** DE parked 边界：depth=2 单 RAM——轮换后 incoming 地址回绕==旧地址，16 轮信用闭环复用验证 wrap/缓冲清装正确。 */
+  test("depth2 single credit reuse") {
+    depth2Single.doSim { dut =>
+      SimTimeout(100000)
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      fork(dut.availMon()); fork(dut.releaseMon())
+      runCreditLoop(dut, (0 until 64).map(_ % 4))
+      dut.clockDomain.waitSampling(4096)
+      dut.check(dut.got.size == 64, s"depth=2 单 RAM 16 轮复用应输出 64, got ${dut.got.size}")
+      dut.check(dut.released.sum == 64, s"release 累计应==64, got ${dut.released.sum}")
+    }
+  }
+
+  /** DE parked 边界：depth=2 双 RAM+dump——clr_full 阈值=1 瞬态反压 + 并发 dump 查询无丢。 */
+  test("depth2 dual dump credit reuse") {
+    depth2Dual.doSim { dut =>
+      SimTimeout(100000)
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      fork(dut.availMon()); fork(dut.releaseMon())
+      val fired = mutable.ArrayBuffer[Int]()
+      val rsp = mutable.ArrayBuffer[Boolean]()
+      fork {
+        while (true) {
+          dut.clockDomain.waitSampling()
+          if (dut.io.dumpRsp.valid.toBoolean) rsp += dut.io.dumpRsp.payload.toBoolean
+        }
+      }
+      fork {
+        for (k <- 0 until 128) {
+          val q = simRandom.nextInt(4)
+          dut.io.dump.payload #= q
+          dut.io.dump.valid #= true
+          dut.clockDomain.waitSamplingWhere(dut.io.dump.ready.toBoolean)
+          fired += q
+        }
+        dut.io.dump.valid #= false
+      }
+      runCreditLoop(dut, (0 until 64).map(_ % 4))
+      dut.clockDomain.waitSampling(4096)
+      dut.check(dut.got.size == 64, s"depth=2 双 RAM 16 轮复用应输出 64, got ${dut.got.size}")
+      dut.check(rsp.size == fired.size, s"depth=2 dump 响应无丢: ${rsp.size}/${fired.size}")
+      for (i <- rsp.indices) {
+        if (rsp(i)) dut.check(dut.sent.contains(fired(i)), s"dump 虚假 1: ptr ${fired(i)}")
+      }
+    }
+  }
+
+  /** DE parked 边界：W=2 depth=3（非 2 幂显式回绕）——小 W fetch 窗口内凑满整 entry 早轮换，8 轮乱序信用闭环。 */
+  test("smallW depth3 dual credit reuse") {
+    smallWCompiled.doSim { dut =>
+      SimTimeout(100000)
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      fork(dut.availMon()); fork(dut.releaseMon())
+      val order = (0 until 8).flatMap(_ => simRandom.shuffle((0 until 6).toList))
+      runCreditLoop(dut, order)
+      dut.clockDomain.waitSampling(4096)
+      dut.check(dut.got.size == 48, s"W=2 depth=3 8 轮乱序复用应输出 48, got ${dut.got.size}")
+      dut.check(dut.released.sum == 48, s"release 累计应==48, got ${dut.released.sum}")
     }
   }
 }
