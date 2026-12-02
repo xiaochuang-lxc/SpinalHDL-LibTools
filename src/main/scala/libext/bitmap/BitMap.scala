@@ -89,18 +89,14 @@ class BitMap(val config: BitMapConfig) extends Component {
   backup_read_event.valid   := backup_read_valid
   backup_read_event.payload := backup_fetch_addr
 
-  /*** fetch fire 共享移位链（d1/d2/d3 复用，省重复 Delay）；d3 即读回完成标记 ***/
-  val primary_fire_d1 = RegNext(primary_read_event.fire, False)
-  val primary_fire_d2 = RegNext(primary_fire_d1, False)
-  val primary_fire_d3 = RegNext(primary_fire_d2, False)
-  val backup_fire_d1  = RegNext(backup_read_event.fire, False)
-  val backup_fire_d2  = RegNext(backup_fire_d1, False)
-  val backup_fire_d3  = RegNext(backup_fire_d2, False)
-  val primary_read_finished = primary_fire_d3
-  val backup_read_finished  = backup_fire_d3
-  // fetch 在途（请求未 fire + fire 后读回未装载 fire..fire+3），供 dump 判定是否走 RAM 读
-  val primary_inflight = primary_read_valid || primary_read_event.fire || primary_fire_d1 || primary_fire_d2 || primary_fire_d3
-  val backup_inflight  = backup_read_valid || backup_read_event.fire || backup_fire_d1 || backup_fire_d2 || backup_fire_d3
+  /*** fetch fire 历史链 History(fire,4)=[fire,d1,d2,d3]；(3) 即读回完成标记（buffer 装载/fetch 写恒需，d1/d2 为其链中间级） ***/
+  val primary_fire_hist = History(primary_read_event.fire, 4, init = False)
+  val backup_fire_hist  = History(backup_read_event.fire, 4, init = False)
+  val primary_read_finished = primary_fire_hist(3)
+  val backup_read_finished  = backup_fire_hist(3)
+  // fetch 在途（fire..fire+3）仅 dump 需要；未使能门控为 False 避免死代码
+  val primary_inflight = if (dumpEn) (primary_read_valid || primary_fire_hist.orR) else False
+  val backup_inflight  = if (dumpEn) (backup_read_valid || backup_fire_hist.orR) else False
 
   /*** 共享扫描指针：init 与 clr 互斥相位复用同一计数器（init 先扫全表，clr 后按消耗清理） ***/
   val scan_ptr = UInt(addrW bits) setAsReg () init (0)
@@ -210,7 +206,7 @@ class BitMap(val config: BitMapConfig) extends Component {
     io.release.valid := clr_rd_done
   } else {
     // 单 RAM：cmpl RMW 置位 / fetch 整 entry 写 0 / init 写 0
-    val fetch_wen = primary_fire_d3 || backup_fire_d3
+    val fetch_wen = primary_read_finished || backup_read_finished
     when(cmpl_valid_mem_read) {
       ram0.io.wen := True; ram0.io.waddr := wr_waddr; ram0.io.wdata := cmpl_index_oh_update | ram0.io.rdata.payload
     } elsewhen (fetch_wen) {
