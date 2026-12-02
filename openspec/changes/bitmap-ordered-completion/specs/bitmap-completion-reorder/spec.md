@@ -90,7 +90,7 @@ primary/backup buffer SHALL 在各自当前 entry 的全部指针均已输出后
 
 #### Scenario: 命中缓冲读回 OR
 - **WHEN** `dump` 查询指针所在 entry 正由 buffer 承接（residency 位由 cmpl 命中只置 buffer 不写 RAM）
-- **THEN** 经 RAM0 读（该 entry RAM 内容恒 0）读回拍 OR 上 buffer 中该 bit 当前值返回，不返回假 0
+- **THEN** 经 RAM0 读（该 entry RAM 位 ⊆ buffer 位，fetch 读回已装载）读回拍 OR 上 buffer 中该 bit 当前值返回（OR 幂等），不返回假 0
 
 #### Scenario: 非命中读 RAM
 - **WHEN** `dump` 查询指针不在 buffer 承接范围

@@ -65,7 +65,7 @@ cmpl 写与 clear 写均源自 RAM1 串行读回（同 latency=3），不可能�
 ### D9: dump 统一走 RAM0 读 + 读回 OR buffer（简化）
 dump 查询统一串行化（一次一个），**统一走 RAM0 读**（双 RAM 下 dump 从 RAM1 改挂 RAM0，与 fetch 共仲裁、最低优先级；两份镜像同数据，且统一单/双模式 rdata 源为 ram0）。读回拍判定命中 p/b：`dumpRsp = ram0.rdata[index] | buffer位(若 dump_addr 仍命中当前 p/b)`。
 - **取消旁路快路径与 inflight 判定**：永远读 RAM（有内容）不会旁路到 fetch 窗口内的空 buffer 返回假 0；residency 位（cmpl 命中只置 buffer 不写 RAM）由读回拍 OR buffer 位捕获。故 primary_inflight/backup_inflight/dump_pending/dump_bypass/旁路打拍均删除，History(fire,4) 退化为 Delay(fire,3)（仅 read_finished 恒需）。
-- **正确性**：resident entry 的 RAM 内容恒 0（fetch 前已清、cmpl 命中不写 RAM）→ `0|buffer位`=buffer 位；miss entry `ram位|0`=ram 位；fetch 窗口读 RAM 得 0（合法已清）OR buffer 累积位，无假 0。dump_addr_cap/index_cap 事务期间稳定，读回拍直接取用。
+- **正确性**：resident entry 的 RAM 位 ⊆ buffer 位（fetch 读回已装载；单 RAM fetch 写 0 后 RAM=0，双 RAM fetch 前 miss cmpl 的 RMW 位留到 clr 才清但必已装载进 buffer），OR 幂等→结果=buffer 值；miss entry buffer 位=0→ram 位；fetch 窗口读 RAM OR buffer 累积位无假 0。dump_addr_cap/index_cap 事务期间稳定，读回拍直接取用。
 - **代价**：dump  latency 恒为 RAM 读（3 拍+仲裁等待），失去旁路 1 拍快路径；dump 与 fetch 共 RAM0 读口（观测类报文可接受）。输出 Flow 与查询严格同序。`dumpEn=false` 不生成端口。
 - 理由：串行化（一次一个）保证无 tag 的 `Flow(Bool)` 输出与查询严格同序，外部按序配对不失；统一 RAM 读消除旁路/读回两路径延迟不一致与 fetch 窗口假 0 风险，逻辑最简。
 - 备选：保留旁路快路径（resident 命中 1 拍返回）+ inflight 判定防假 0——延迟低但需 inflight/History/旁路打拍多套逻辑；取统一 RAM 读更简，dump 为观测类报文不追求极低延迟，否决。
