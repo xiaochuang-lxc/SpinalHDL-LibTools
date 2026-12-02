@@ -98,18 +98,15 @@ class BitMap(val config: BitMapConfig) extends Component {
 
   /*** 双 RAM 清理引擎（D5/D6：信用计数，先读后写 0） ***/
   val clr_pending = Reg(UInt(log2Up(depth + 1) bits)) init (0)
-  val clr_read    = Stream(UInt(addrW bits))
-  val clr_rd_done = Delay(clr_read.fire, 3, init = False)
+  val clr_read    = dualRamEn generate Stream(UInt(addrW bits))
+  val clr_fire    = if (dualRamEn) clr_read.fire else False
+  val clr_rd_done = if (dualRamEn) Delay(clr_read.fire, 3, init = False) else False
   val clr_full    = clr_pending === (depth - 1)
   if (dualRamEn) {
     clr_read.valid   := clr_pending =/= 0
     clr_read.payload := scan_ptr
     val clr_inc = rotate_primary || rotate_backup
-    when(clr_inc && !clr_read.fire) { clr_pending := clr_pending + 1 } elsewhen (!clr_inc && clr_read.fire) { clr_pending := clr_pending - 1 }
-  } else {
-    clr_read.valid   := False
-    clr_read.ready   := False
-    clr_read.payload := 0
+    when(clr_inc && !clr_fire) { clr_pending := clr_pending + 1 } elsewhen (!clr_inc && clr_fire) { clr_pending := clr_pending - 1 }
   }
 
   /*** 上电初始化（D10：先读后写 0 全表；单 RAM 并入 ram0 仲裁，双 RAM 走 ram1） ***/
@@ -121,7 +118,7 @@ class BitMap(val config: BitMapConfig) extends Component {
   val init_last_fire = init_read.fire && (scan_ptr === U(depth - 1, addrW bits))
   when(init_last_fire) { init_running := False }
   // 扫描指针推进：init fire 与 clr fire 互斥，共用 wrapInc
-  when(init_read.fire || clr_read.fire) { scan_ptr := wrapInc(scan_ptr) }
+  when(init_read.fire || clr_fire) { scan_ptr := wrapInc(scan_ptr) }
   // init_done 在最后一次写 0 完成后置位（Delay 返回单独命名）
   val init_last_wr  = Delay(init_last_fire, 3, init = False)
   val init_done_reg = RegInit(False)
@@ -129,7 +126,7 @@ class BitMap(val config: BitMapConfig) extends Component {
   io.init_done := init_done_reg
 
   /*** dump 串行化查询（D9：统一走 RAM0 读，读回拍 OR buffer 位判定命中 p/b；无旁路/在途判定，一次一个同序） ***/
-  val dump_event = Stream(UInt(addrW bits))
+  val dump_event = dumpEn generate Stream(UInt(addrW bits))
   if (dumpEn) {
     val dump_addr      = io.dump.payload(ptrW - 1 downto idxW)
     val dump_index     = io.dump.payload(0, idxW bits)
@@ -152,10 +149,6 @@ class BitMap(val config: BitMapConfig) extends Component {
     val dump_buf_hit_b = dump_addr_cap === backup_addr
     val dump_buf_bit   = dump_buf_hit_p ? primary_bitmap(dump_index_cap) | (dump_buf_hit_b ? backup_bitmap(dump_index_cap) | False)
     io.dumpRsp.payload := ram0.io.rdata.payload(dump_index_cap) | dump_buf_bit
-  } else {
-    dump_event.valid   := False
-    dump_event.ready   := False
-    dump_event.payload := 0
   }
 
   /*** 读仲裁（lowerFirst=低 index 高优先级；dump 末位最低，统一走 RAM0） ***/
