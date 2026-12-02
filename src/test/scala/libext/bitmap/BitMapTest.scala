@@ -1,95 +1,61 @@
 package libext.bitmap
 
 import org.scalatest.FunSuite
+import spinal.core._
 import spinal.core.sim._
-import scala.collection.mutable.ArrayBuffer
-case class BitMaoSimEnv(bitmapNum:Int,ramDataWidth:Int) extends BitMap(BitMapConfig(bitmapNum,ramDataWidth)){
-  ram0.mem.simPublic()
-  val sendBitMap=ArrayBuffer[Int]()
-  def sendTag(id:Int)={
-    io.cmpl.valid#=true
-    io.cmpl.payload#=id
-    clockDomain.waitSampling()
-    io.cmpl.valid#=false
-    sendBitMap.append(id)
-  }
 
-  def init()={
-
-    io.cmpl.valid#=false
-    io.avail.ready#=true
-  }
-
-  def waitInit(): Unit = {
-    while(!io.init_done.toBoolean) clockDomain.waitSampling()
-  }
-
-  def mon()={
-    var targetId=0
-    while(true){
-      if(io.avail.valid.toBoolean && io.avail.ready.toBoolean){
-        assert(targetId==io.avail.payload.toInt)
-        assert(sendBitMap.contains(io.avail.payload.toInt))
-        sendBitMap.remove(sendBitMap.indexWhere(_==targetId))
-        targetId=targetId+1
-        if(targetId==bitmapNum) {
-          targetId = 0
-        }
-      }
-      clockDomain.waitSampling()
-    }
-  }
-}
+/** BitMap 功能回归（Icarus 后端，Task 0 实证可用）。
+  * 修正计划两处：① SimTimeout 单位为仿真时间（ns），周期 10ns 须按 周期数×10 换算（ClockDomain.scala:106 已核实）；
+  * ② 发送前必须 waitInit()——spec 契约 init 期间 cmpl 由外部门控，init 未完发 cmpl 会被 init 写 0 覆盖丢 bit。 */
 class BitMapTest extends FunSuite {
-  test("normal test"){
-    SimConfig.withFstWave.compile(BitMaoSimEnv(1024,16)).doSim{dut=>
-      dut.init()
-      dut.clockDomain.forkStimulus(10)
-      dut.clockDomain.waitSampling(10)
-      dut.waitInit()
-      fork(dut.mon())
-      for(index<- 0 until 1024){
-        dut.sendTag(index)
-      }
-      dut.clockDomain.waitSampling(100)
-    }
-  }
-  test("reverse test"){
-    SimConfig.withFstWave.compile(BitMaoSimEnv(1024,16)).doSim{dut=>
-      dut.init()
-      dut.clockDomain.forkStimulus(10)
-      dut.clockDomain.waitSampling(10)
-      dut.waitInit()
-      fork(dut.mon())
-      for(index<- 1023 to 0 by -1){
-        dut.sendTag(index)
+  val cfg = BitMapConfig(1024, 16)
+  lazy val dutCompiled = SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
+    .withIVerilog.withWave.compile(new BitMapSimEnv(cfg))
 
-
-      }
+  test("normal ordered") {
+    dutCompiled.doSim { dut =>
+      SimTimeout(100000) // 10000 周期（发送 1024 + 等待 2048 + init/复位裕量）
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      fork(dut.availMon()); fork(dut.releaseMon())
+      for (i <- 0 until 1024) dut.sendCmpl(i)
       dut.clockDomain.waitSampling(2048)
+      dut.check(dut.got.size == 1024, s"应输出全部 1024 指针, got ${dut.got.size}")
+      dut.check(dut.released.sum >= 1024, s"release 信用应 ≥1024（64 entry×W16）, got ${dut.released.sum}")
     }
   }
-  test("halt test"){
-    SimConfig.withFstWave.compile(BitMaoSimEnv(1024,16)).doSim{dut=>
-      dut.init()
-      for(index<-0 until dut.config.bitmapNum/dut.config.ramDataWidth){
-        setBigInt(dut.ram0.mem,index,0)
-      }
-      dut.clockDomain.forkStimulus(10)
-      dut.clockDomain.waitSampling(10)
+
+  test("random out-of-order") {
+    dutCompiled.doSim { dut =>
+      SimTimeout(200000) // 20000 周期
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
       dut.waitInit()
-      dut.io.avail.ready#=false
-      fork(dut.mon())
-      for(index<- 0 to 1023){
-        dut.sendTag(index)
-        if(index<32){
-          dut.io.avail.ready#=false
-        }else{
-          dut.io.avail.ready#=true
+      fork(dut.availMon()); fork(dut.releaseMon())
+      val order = simRandom.shuffle((0 until 1024).toList)
+      for (i <- order) dut.sendCmpl(i)
+      dut.clockDomain.waitSampling(4096)
+      dut.check(dut.got.size == 1024, s"乱序完成仍应保序输出全部 1024 指针, got ${dut.got.size}")
+    }
+  }
+
+  test("backpressure halt") {
+    dutCompiled.doSim { dut =>
+      SimTimeout(300000) // 30000 周期（间歇反压拉长发送 + 8192 等待）
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      fork(dut.availMon()); fork(dut.releaseMon())
+      fork {
+        for (i <- 0 until 1024) {
+          dut.sendCmpl(i)
+          if (i % 7 == 0) {
+            dut.io.avail.ready #= false
+            dut.clockDomain.waitSampling(3)
+            dut.io.avail.ready #= true
+          }
         }
-        dut.clockDomain.waitSampling()
       }
-      dut.clockDomain.waitSampling(2048)
+      dut.clockDomain.waitSampling(8192)
+      dut.check(dut.got.size == 1024, s"反压下仍应输出全部 1024 指针, got ${dut.got.size}")
     }
   }
 }
