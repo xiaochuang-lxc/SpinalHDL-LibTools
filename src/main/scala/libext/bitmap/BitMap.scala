@@ -122,6 +122,9 @@ class BitMap(val config: BitMapConfig) extends Component {
   when(init_last_wr) { init_done_reg := True }
   io.init_done := init_done_reg
 
+  /*** 仲裁后读地址打拍：rcmd.payload 已是仲裁 mux 选中的一路地址，直接 Delay 供后级复用（dump 读回命中判定 / 单 RAM 写回地址），免各源分别锁地址再条件 mux ***/
+  val ram0_rd_addr_d = Delay(ram0.io.rcmd.payload, 3)
+
   /*** dump 查询（D9：直接参与 RAM0 读仲裁，统一 3 拍读回天然按 fire 序返回，无需 outstanding 串行化；读回 OR buffer 位） ***/
   val dump_event = dumpEn generate Stream(UInt(addrW bits))
   if (dumpEn) {
@@ -133,8 +136,8 @@ class BitMap(val config: BitMapConfig) extends Component {
     io.dump.ready      := dump_event.ready
     val dump_fire    = dump_event.fire
     val dump_rd_done = Delay(dump_fire, 3, init = False)
-    // Delay 移位链每拍采样，fire+3 拍自然持有 fire 拍的 addr/index，无需显式锁存
-    val dump_addr_d  = Delay(dump_addr, 3)
+    // 读地址复用仲裁后打拍 ram0_rd_addr_d（dump 走 RAM0）；index 不在 rcmd 内，单独打拍
+    val dump_addr_d  = ram0_rd_addr_d
     val dump_index_d = Delay(dump_index, 3)
     io.dumpRsp.valid := dump_rd_done
     // 读回拍判定命中 p/b：RAM 数据 OR buffer 位（cmpl 命中只置 buffer 不写 RAM）
@@ -161,19 +164,15 @@ class BitMap(val config: BitMapConfig) extends Component {
   /*** 读回标记与写回（写源源自同一 RAM 读口串行读回，写源 fire 互斥→写回标记互斥） ***/
   val cmpl_valid_mem_read  = Delay(cmpl_event.fire, 3, init = False)
   val cmpl_index_oh_update = Delay(cmpl_index_oh, 3)
-  // 写地址/写使能：各写源 fire 先 mux/OR 再共享一级 Delay（先或再打拍：wen 由寄存器直驱缩短输出路径，省多份延迟链）
-  val wr_addr_fire = if (dualRamEn) {
-    cmpl_event.fire ? cmpl_event.payload | (clr_read.fire ? clr_read.payload | init_read.payload)
-  } else {
-    cmpl_event.fire ? cmpl_event.payload | (primary_read_event.fire ? primary_read_event.payload | (backup_read_event.fire ? backup_read_event.payload | init_read.payload))
-  }
+  // 写使能：各写源 fire 先 OR 再共享一级 Delay（先或再打拍，wen 寄存器直驱缩短输出路径）
   val wr_fire = if (dualRamEn) {
     cmpl_event.fire || clr_read.fire || init_read.fire
   } else {
     cmpl_event.fire || primary_read_event.fire || backup_read_event.fire || init_read.fire
   }
-  val wr_waddr = Delay(wr_addr_fire, 3)
   val wr_wen   = Delay(wr_fire, 3, init = False)
+  // 写地址：直接打拍仲裁后读地址（写回地址=读地址）；双 RAM 写源读 RAM1，单 RAM 复用 ram0_rd_addr_d
+  val wr_waddr = if (dualRamEn) Delay(ram1.io.rcmd.payload, 3) else ram0_rd_addr_d
   // 写数据：cmpl RMW 置位（oh | 读回），其余写源（fetch/clr/init）写 0；写源互斥故 mux 即可
   val cmpl_ram_data = if (dualRamEn) ram1.io.rdata.payload else ram0.io.rdata.payload
   val wr_wdata      = cmpl_valid_mem_read ? (cmpl_index_oh_update | cmpl_ram_data) | B(0, ramDataWidth bits)
