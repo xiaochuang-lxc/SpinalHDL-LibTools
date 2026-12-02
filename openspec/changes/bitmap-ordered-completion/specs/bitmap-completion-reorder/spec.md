@@ -48,7 +48,7 @@ primary/backup buffer SHALL 在各自当前 entry 的全部指针均已输出后
 - **THEN** 不发起初始 fetch，entry0/1 由 `cmpl` 命中 buffer 装载，entry2+ 靠轮换 fetch
 
 ### Requirement: release 清零信用与复用流控
-模块 SHALL 通过 `release`（Flow，payload 为本次清零的 bit 数）对外报告 entry 清零。每个 entry 的 release 计数 SHALL 等于 `ramDataWidth`。release 不接受反压，外部 MUST 恒接收；release SHALL 在轮换拍（单 RAM）/清理写 0 拍（双 RAM）发出，不在内部额外打拍。外部 MUST 仅在收到某 entry 的 release 后才可重新发放该 entry 内的指针；模块在该契约下保证命中判定只需比较 entry 地址。
+模块 SHALL 通过 `release`（Flow，payload 为本次清零的 bit 数）对外报告 entry 清零。每个 entry 的 release 计数 SHALL 等于 `ramDataWidth`。release 不接受反压，外部 MUST 恒接收；release SHALL 在轮换拍（单 RAM）/清理写 0 拍（双 RAM）发出，不在内部额外打拍。外部 MUST 仅在收到某 entry 的 release 后才可重新发放该 entry 内的指针，且 MUST 寄存接收 release（重发 cmpl 最早于 release 次拍，禁止 release→cmpl 同拍组合回环）；模块在该契约下保证命中判定只需比较 entry 地址。
 
 #### Scenario: 单 RAM 轮换发 release
 - **WHEN** 单 RAM 模式下某 buffer 轮换（其上一 entry 已输出完且 RAM 已在 fetch 时清 0）
