@@ -3,6 +3,7 @@ package libext.bitmap
 import org.scalatest.FunSuite
 import spinal.core._
 import spinal.core.sim._
+import scala.collection.mutable
 
 /** BitMap 功能回归（Icarus 后端，Task 0 实证可用）。
   * 修正计划两处：① SimTimeout 单位为仿真时间（ns），周期 10ns 须按 周期数×10 换算（ClockDomain.scala:106 已核实）；
@@ -13,6 +14,8 @@ class BitMapTest extends FunSuite {
     .withIVerilog.withWave.compile(new BitMapSimEnv(cfg))
   lazy val dualCompiled = SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
     .withIVerilog.withWave.compile(new BitMapSimEnv(BitMapConfig(1024, 16, dualRamEn = true)))
+  lazy val dumpCompiled = SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
+    .withIVerilog.withWave.compile(new BitMapSimEnv(BitMapConfig(1024, 16, dumpEn = true)))
 
   /** 信用闭环驱动：按 order 序列发送，每 entry 初始信用 W，第 k 笔 release 恢复 entry k%depth 信用 W。
     * 每拍先读 release 快照恢复信用再按信用发一笔（写入下一沿被采样，严格晚于 release fire 沿）。 */
@@ -146,6 +149,79 @@ class BitMapTest extends FunSuite {
       dut.check(dut.released.sum == 4096, s"release 累计应==4096, got ${dut.released.sum}")
       println(s"[clr_peak] clr_pending 峰值=$peak（depth=${cfg.depth}，clr_full 阈值=${cfg.depth - 1}）")
       dut.check(peak <= cfg.depth - 2, s"D6 契约内 clr_pending 应≤depth-2=${cfg.depth - 2}, 实测峰值 $peak")
+    }
+  }
+
+  /** dump 静态全量值校验：反压停输出/轮换，cmpl 已知集合后连续查询全部 1024 指针（多笔在途），
+    * 响应逐位==集合成员（覆盖 buffer 命中 entry0/1 + RAM 命中 + 非命中 + 同序无丢）。 */
+  test("dump static hit miss in-order") {
+    dumpCompiled.doSim { dut =>
+      SimTimeout(300000) // 30000 周期
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      dut.io.avail.ready #= false // 无输出无轮换， bitmap 状态静态化
+      val set = simRandom.shuffle((0 until 1024).toList).take(300).toSet
+      for (p <- set.toList.sorted) dut.sendCmpl(p)
+      dut.clockDomain.waitSampling(8) // 末笔 cmpl RMW 写落地（fire+3）
+      val rsp = mutable.ArrayBuffer[Boolean]()
+      fork {
+        while (true) {
+          dut.clockDomain.waitSampling()
+          if (dut.io.dumpRsp.valid.toBoolean) rsp += dut.io.dumpRsp.payload.toBoolean
+        }
+      }
+      fork {
+        for (q <- 0 until 1024) {
+          dut.io.dump.payload #= q
+          dut.io.dump.valid #= true
+          dut.clockDomain.waitSamplingWhere(dut.io.dump.ready.toBoolean)
+        }
+        dut.io.dump.valid #= false // waitSamplingWhere 返回即 fire 沿，立即拉低；再 waitSampling 会多采一笔（波形证实 1025 根因）
+      }
+      dut.clockDomain.waitSampling(4096)
+      dut.check(rsp.size == 1024, s"dump 响应数应==1024（同序无丢）, got ${rsp.size}")
+      for (i <- 0 until 1024) {
+        dut.check(rsp(i) == set.contains(i), s"dump[$i] 应==${set.contains(i)}, got ${rsp(i)}")
+      }
+    }
+  }
+
+  /** dump 混合流量（parked(DV)：多笔 dump 在途+轮换窗口+cmpl 混合）：单轮乱序 cmpl + 2048 笔随机查询并发。
+    * 校验：响应数==fire 数（无丢）、按 fire 序配对、true⇒该指针已 cmpl（无虚假 1）、avail 保序不受干扰。
+    * 值精确性角落（fire 后轮换拍 cmpl 的线性化语义）见 DE ledger parked，不做逐拍值断言。 */
+  test("dump mixed traffic no loss") {
+    dumpCompiled.doSim { dut =>
+      SimTimeout(400000) // 40000 周期
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      fork(dut.availMon()); fork(dut.releaseMon())
+      val fired = mutable.ArrayBuffer[Int]()
+      val rsp = mutable.ArrayBuffer[Boolean]()
+      fork {
+        while (true) {
+          dut.clockDomain.waitSampling()
+          if (dut.io.dumpRsp.valid.toBoolean) rsp += dut.io.dumpRsp.payload.toBoolean
+        }
+      }
+      fork {
+        for (k <- 0 until 2048) {
+          val q = simRandom.nextInt(1024)
+          dut.io.dump.payload #= q
+          dut.io.dump.valid #= true
+          dut.clockDomain.waitSamplingWhere(dut.io.dump.ready.toBoolean)
+          fired += q
+        }
+        dut.io.dump.valid #= false // 同上：fire 沿立即拉低防末笔重采
+      }
+      fork {
+        for (p <- simRandom.shuffle((0 until 1024).toList)) dut.sendCmpl(p)
+      }
+      dut.clockDomain.waitSampling(20000)
+      dut.check(rsp.size == fired.size, s"混合流量下响应数应==fire 数 ${fired.size}, got ${rsp.size}")
+      for (i <- rsp.indices) {
+        if (rsp(i)) dut.check(dut.sent.contains(fired(i)), s"dump 响应 true 但指针 ${fired(i)} 未 cmpl（虚假 1）")
+      }
+      dut.check(dut.got.size == 1024, s"dump 干扰下 avail 仍应保序输出 1024, got ${dut.got.size}")
     }
   }
 }
