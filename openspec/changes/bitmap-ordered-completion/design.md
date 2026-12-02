@@ -48,10 +48,12 @@
 
 ### D6: 清理追上约束（clr_pending 上限反压）
 `clr_pending` 上限设 `N-1`（可配），达上限反压轮换（stall avail 末拍 fire）。保证清理落后扫描不足一轮，下一轮 fetch 不会读到未清旧 bit。
-- 理由：双 RAM fetch 不写 0 的硬约束；正常 clear 优先级高于 dump 且 cmpl 速率受消费速率约束，pending 稳定在小值，上限仅兜底。
+- 理由：双 RAM fetch 不写 0 的硬约束，需防清理落后≥一轮致 fetch 读未清旧 bit。
+- **clr_full 契约内不可达（纠正分析）**：clr 读 RAM1，**只有 miss cmpl（非 resident）占 RAM1 饿死 clr；hit cmpl（resident）只置 buffer 不读 RAM**，反而给 clr 让出空隙。而轮换由 resident 排空驱动：初始 resident（0/1）靠 hit cmpl 排空（clr 得以 fire），后续 entry 靠 miss cmpl 预装载后排空走 avail 输出（不占 RAM1）。首轮 miss 突发有限（(depth-2)×W）且其后 clr 自由；稳态 miss cmpl 受 release（=clear）门控自调节（clr 饿死→无 release→无重发→miss 停→clr fire）。任意乱序下 clr_pending ≤ depth-2，clr_full（===depth-1）不可达。（先前“首轮 cmpl 突发饿死 clr 可达 clr_full”举例有误——误把 hit cmpl 当作占 RAM1，作废。）
+- **保留 clr_full 作契约违例防御**：契约内为死逻辑，但外部不遵 release-before-reissue 猛发 miss cmpl 时可兜底；廉价（1 比较器+AND）。**待 DV 乱序+批量重发实测 clr_pending 峰值后再议是否移除**。
 - **单 RAM 无需 clr_full**：单 RAM fetch 读后立即写 0（fetch 即清），entry 被取时原子清零，无独立清理 backlog，故 `stall_clear = if(dualRamEn) clr_full else False`。
 - **avail 显式门控 init_done（两模式）**：`avail_tmp.valid := io.init_done && buffer位 && !stall_clear`。init 未完不输出（不依赖外部 cmpl 门控的隐式保证，更稳健）。stall_clear 不再乘 init_done：init 期无轮换→clr_pending=0→clr_full 恒 False，该项冗余。
-- 备选：无上限靠优先级——cmpl 突发可能饿死 clear 致重复输出，否决。
+- 备选：无上限靠优先级——契约内 clr_pending 本就不越界，但失去契约违例保护；取保留上限兜底。
 
 ### D7: 写端口无需仲裁
 cmpl 写与 clear 写均源自 RAM1 串行读回（同 latency=3），不可能同拍有效，mux 选择即可；RAM0 写口接同一套镜像写，其读口仅 fetch，冲突由 WriteFirst bypass 处理。
