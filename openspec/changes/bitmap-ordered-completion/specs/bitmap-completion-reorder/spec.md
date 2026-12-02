@@ -79,26 +79,26 @@ primary/backup buffer SHALL 在各自当前 entry 的全部指针均已输出后
 
 #### Scenario: 读端口分工
 - **WHEN** 双 RAM 模式发起读
-- **THEN** primary/backup fetch 读走 RAM0（读回不写），`cmpl`(非命中)、清理、dump 读走 RAM1，优先级 `cmpl` > 清理 > dump
+- **THEN** primary/backup fetch 读与 dump 读走 RAM0（fetch 读回不写，优先级 fetch > dump），`cmpl`(非命中)、清理、init 读走 RAM1（优先级 `cmpl` > 清理）；两份 RAM 镜像写
 
 #### Scenario: RAM0 fetch 双源仲裁
 - **WHEN** primary 与 backup 同时发起 fetch 读
 - **THEN** 两源经仲裁（可 lowerFirst）汇聚到 RAM0 读口，串行发起
 
 ### Requirement: dump 状态查询
-当 `dumpEn` 使能时，模块 SHALL 提供 `dump` 输入（Stream，payload 为待查询指针）与对应输出（Flow，payload 为该指针当前状态 0/1）。查询 SHALL 统一串行化（一次一个），命中 primary/backup buffer 旁路返回 buffer 值，否则经 RAM 读返回（优先级最低），输出 Flow MUST 与查询严格同序。`dumpEn` 关闭时 SHALL 不生成该端口。
+当 `dumpEn` 使能时，模块 SHALL 提供 `dump` 输入（Stream，payload 为待查询指针）与对应输出（Flow，payload 为该指针当前状态 0/1）。查询 SHALL 统一串行化（一次一个）并**统一经 RAM0 读**（优先级最低），读回拍输出 `RAM 数据 | buffer 位（若查询地址仍命中当前 primary/backup）`，输出 Flow MUST 与查询严格同序。`dumpEn` 关闭时 SHALL 不生成该端口。
 
-#### Scenario: 命中缓冲旁路
-- **WHEN** `dump` 查询指针所在 entry 正由 buffer 承接
-- **THEN** 输出 Flow 返回 buffer 中该 bit 的当前值，不发起 RAM 读
+#### Scenario: 命中缓冲读回 OR
+- **WHEN** `dump` 查询指针所在 entry 正由 buffer 承接（residency 位由 cmpl 命中只置 buffer 不写 RAM）
+- **THEN** 经 RAM0 读（该 entry RAM 内容恒 0）读回拍 OR 上 buffer 中该 bit 当前值返回，不返回假 0
 
 #### Scenario: 非命中读 RAM
 - **WHEN** `dump` 查询指针不在 buffer 承接范围
-- **THEN** 经 RAM 读返回该 bit 状态，读请求优先级低于 `cmpl` 与清理
+- **THEN** 经 RAM0 读返回该 bit 状态（buffer 位为 0），读请求优先级低于 fetch
 
 #### Scenario: 输出与查询同序
 - **WHEN** 连续发起多个 `dump` 查询（含命中与非命中混合）
-- **THEN** 串行化处理，输出 Flow 按查询顺序返回，不因旁路/读回延迟差异而乱序
+- **THEN** 串行化处理，输出 Flow 按查询顺序返回，统一 RAM 读延迟一致不乱序
 
 ### Requirement: 上电初始化
 模块 SHALL 在上电时以先读后写方式将全部 RAM entry 清 0，完成后置位 `init_done`（单比特）。init 期间 `cmpl`/`dump` SHALL 由外部以 `init_done` 门控，模块内部不缓冲。

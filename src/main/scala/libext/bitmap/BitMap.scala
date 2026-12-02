@@ -89,14 +89,9 @@ class BitMap(val config: BitMapConfig) extends Component {
   backup_read_event.valid   := backup_read_valid
   backup_read_event.payload := backup_fetch_addr
 
-  /*** fetch fire 历史链 History(fire,4)=[fire,d1,d2,d3]；(3) 即读回完成标记（buffer 装载/fetch 写恒需，d1/d2 为其链中间级） ***/
-  val primary_fire_hist = History(primary_read_event.fire, 4, init = False)
-  val backup_fire_hist  = History(backup_read_event.fire, 4, init = False)
-  val primary_read_finished = primary_fire_hist(3)
-  val backup_read_finished  = backup_fire_hist(3)
-  // fetch 在途（fire..fire+3）仅 dump 需要；未使能门控为 False 避免死代码
-  val primary_inflight = if (dumpEn) (primary_read_valid || primary_fire_hist.orR) else False
-  val backup_inflight  = if (dumpEn) (backup_read_valid || backup_fire_hist.orR) else False
+  /*** fetch 读回完成标记（buffer 装载/fetch 写恒需） ***/
+  val primary_read_finished = Delay(primary_read_event.fire, 3, init = False)
+  val backup_read_finished  = Delay(backup_read_event.fire, 3, init = False)
 
   /*** 共享扫描指针：init 与 clr 互斥相位复用同一计数器（init 先扫全表，clr 后按消耗清理） ***/
   val scan_ptr = UInt(addrW bits) setAsReg () init (0)
@@ -133,52 +128,43 @@ class BitMap(val config: BitMapConfig) extends Component {
   when(init_last_wr) { init_done_reg := True }
   io.init_done := init_done_reg
 
-  /*** dump 串行化查询（D9/G2：一次一个，旁路与读回统一出口同序） ***/
+  /*** dump 串行化查询（D9：统一走 RAM0 读，读回拍 OR buffer 位判定命中 p/b；无旁路/在途判定，一次一个同序） ***/
   val dump_event = Stream(UInt(addrW bits))
   if (dumpEn) {
     val dump_addr      = io.dump.payload(ptrW - 1 downto idxW)
     val dump_index     = io.dump.payload(0, idxW bits)
-    val dump_hit_p     = dump_addr === primary_addr
-    val dump_hit_b     = dump_addr === backup_addr
-    val dump_pending   = (dump_hit_p && primary_inflight) || (dump_hit_b && backup_inflight)
-    val dump_bypass    = (dump_hit_p || dump_hit_b) && !dump_pending
     val dump_busy      = RegInit(False)
     io.dump.ready := !dump_busy
     val dump_fire      = io.dump.fire
     val dump_addr_cap  = Reg(UInt(addrW bits)) init (0)
     val dump_index_cap = Reg(UInt(idxW bits)) init (0)
     when(dump_fire) { dump_addr_cap := dump_addr; dump_index_cap := dump_index }
-    // RAM 读路径：pending 保持到 fire
+    // 统一 RAM 读：pending 保持到 fire
     val dump_rd_pending = RegInit(False)
-    when(dump_fire && !dump_bypass) { dump_rd_pending := True } elsewhen (dump_event.fire) { dump_rd_pending := False }
+    when(dump_fire) { dump_rd_pending := True } elsewhen (dump_event.fire) { dump_rd_pending := False }
     dump_event.valid   := dump_rd_pending
     dump_event.payload := dump_addr_cap
     val dump_rd_done   = Delay(dump_event.fire, 3, init = False)
-    val dump_index_d   = Delay(dump_index_cap, 3)
-    // 旁路路径：打一拍与读回统一出口
-    val dump_bypass_d   = RegNext(dump_fire && dump_bypass, False)
-    val dump_bypass_val = RegNext(dump_hit_p ? primary_bitmap(dump_index) | backup_bitmap(dump_index))
-    when(dump_rd_done || dump_bypass_d) { dump_busy := False } elsewhen (dump_fire) { dump_busy := True }
-    io.dumpRsp.valid   := dump_rd_done || dump_bypass_d
-    val dump_ram_data  = if (dualRamEn) ram1.io.rdata.payload else ram0.io.rdata.payload
-    // RAM 读回 OR 上响应拍仍承接该地址的 buffer 位（fetch 窗口内 cmpl 命中只置 buffer 不写 RAM）
+    when(dump_rd_done) { dump_busy := False } elsewhen (dump_fire) { dump_busy := True }
+    io.dumpRsp.valid   := dump_rd_done
+    // 读回拍判定命中 p/b：RAM 数据 OR buffer 位（cmpl 命中只置 buffer 不写 RAM；dump_addr_cap/index_cap 事务期间稳定）
     val dump_buf_hit_p = dump_addr_cap === primary_addr
     val dump_buf_hit_b = dump_addr_cap === backup_addr
-    val dump_buf_bit   = dump_buf_hit_p ? primary_bitmap(dump_index_d) | (dump_buf_hit_b ? backup_bitmap(dump_index_d) | False)
-    io.dumpRsp.payload := dump_rd_done ? (dump_ram_data(dump_index_d) | dump_buf_bit) | dump_bypass_val
+    val dump_buf_bit   = dump_buf_hit_p ? primary_bitmap(dump_index_cap) | (dump_buf_hit_b ? backup_bitmap(dump_index_cap) | False)
+    io.dumpRsp.payload := ram0.io.rdata.payload(dump_index_cap) | dump_buf_bit
   } else {
     dump_event.valid   := False
     dump_event.ready   := False
     dump_event.payload := 0
   }
 
-  /*** 读仲裁（lowerFirst=低 index 高优先级；dump 末位最低） ***/
+  /*** 读仲裁（lowerFirst=低 index 高优先级；dump 末位最低，统一走 RAM0） ***/
   val dump_sources = if (dumpEn) Seq(dump_event) else Seq()
   if (dualRamEn) {
-    // RAM0 仅 fetch（双源 lowerFirst）；RAM1：init > cmpl > clear > dump
-    val fetch_cmd = StreamArbiterFactory().lowerFirst.transactionLock.on(Seq(primary_read_event, backup_read_event))
-    fetch_cmd.toFlow <> ram0.io.rcmd
-    val rd_cmd1 = StreamArbiterFactory().lowerFirst.transactionLock.on(Seq(init_read, cmpl_event, clr_read) ++ dump_sources)
+    // RAM0：fetch > dump；RAM1：init > cmpl > clear
+    val rd_cmd0 = StreamArbiterFactory().lowerFirst.transactionLock.on(Seq(primary_read_event, backup_read_event) ++ dump_sources)
+    rd_cmd0.toFlow <> ram0.io.rcmd
+    val rd_cmd1 = StreamArbiterFactory().lowerFirst.transactionLock.on(Seq(init_read, cmpl_event, clr_read))
     rd_cmd1.toFlow <> ram1.io.rcmd
   } else {
     // 单 RAM：init > cmpl > primary > backup > dump
