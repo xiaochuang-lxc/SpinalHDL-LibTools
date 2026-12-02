@@ -76,18 +76,16 @@ class BitMap(val config: BitMapConfig) extends Component {
   cmpl_event.valid   := io.cmpl.valid && (!cmpl_hit_primary) && (!cmpl_hit_backup)
   cmpl_event.payload := cmpl_addr
 
-  /*** fetch 读请求（轮换拍锁存地址：valid/payload 保持到 fire；锁存值兼作装载守卫目标，防 W=2/3 fetch 装载与轮换重叠） ***/
+  /*** fetch 读请求（轮换拍置 valid；payload 直接用 primary_addr/backup_addr 寄存器——fire 拍地址已更新为 incoming，寄存器输出保持到 fire 符合 Stream 稳定性） ***/
   val primary_read_event, backup_read_event = Stream(UInt(addrW bits))
   val primary_read_valid = RegInit(False)
-  val primary_fetch_addr = Reg(UInt(addrW bits)) init (0)
-  when(rotate_primary) { primary_read_valid := True; primary_fetch_addr := primary_addr_next } elsewhen (primary_read_event.fire) { primary_read_valid := False }
+  when(rotate_primary) { primary_read_valid := True } elsewhen (primary_read_event.fire) { primary_read_valid := False }
   primary_read_event.valid   := primary_read_valid
-  primary_read_event.payload := primary_fetch_addr
+  primary_read_event.payload := primary_addr
   val backup_read_valid = RegInit(False)
-  val backup_fetch_addr = Reg(UInt(addrW bits)) init (1)
-  when(rotate_backup) { backup_read_valid := True; backup_fetch_addr := backup_addr_next } elsewhen (backup_read_event.fire) { backup_read_valid := False }
+  when(rotate_backup) { backup_read_valid := True } elsewhen (backup_read_event.fire) { backup_read_valid := False }
   backup_read_event.valid   := backup_read_valid
-  backup_read_event.payload := backup_fetch_addr
+  backup_read_event.payload := backup_addr
 
   /*** fetch 读回完成标记（buffer 装载/fetch 写恒需） ***/
   val primary_read_finished = Delay(primary_read_event.fire, 3, init = False)
@@ -191,21 +189,13 @@ class BitMap(val config: BitMapConfig) extends Component {
   }
   io.release.payload := U(ramDataWidth, log2Up(ramDataWidth + 1) bits)
 
-  /*** buffer 装载（轮换拍保留命中位：depth=2 时 incoming==旧地址寄存器，命中即 incoming，保留防丢；depth≥3 轮换拍命中旧地址属契约外自然清 0；非轮换拍 OR 累积 cmpl 命中与 fetch 读回，装载守卫防重叠） ***/
-  when(rotate_primary) {
-    primary_bitmap := (io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)
-  } otherwise {
-    primary_bitmap := primary_bitmap |
-      ((io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
-      ((primary_read_finished && (primary_addr === primary_fetch_addr)) ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
-  }
-  when(rotate_backup) {
-    backup_bitmap := (io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)
-  } otherwise {
-    backup_bitmap := backup_bitmap |
-      ((io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
-      ((backup_read_finished && (backup_addr === backup_fetch_addr)) ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
-  }
+  /*** buffer 装载（单表达式：rotate 清零 mux + cmpl 地址命中 OR + fetch 读回 OR；rotate 拍清已输出完的 buffer 并排除 fetch 装载，depth=2 incoming==旧地址命中保留防丢） ***/
+  val primary_cmpl_set   = (io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)
+  val primary_fetch_load = (primary_read_finished && !rotate_primary) ? ram0.io.rdata.payload | B(0, ramDataWidth bits)
+  primary_bitmap := (rotate_primary ? B(0, ramDataWidth bits) | primary_bitmap) | primary_cmpl_set | primary_fetch_load
+  val backup_cmpl_set   = (io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)
+  val backup_fetch_load = (backup_read_finished && !rotate_backup) ? ram0.io.rdata.payload | B(0, ramDataWidth bits)
+  backup_bitmap := (rotate_backup ? B(0, ramDataWidth bits) | backup_bitmap) | backup_cmpl_set | backup_fetch_load
 
   /*** avail 输出：头阻塞 valid + 双 RAM 清理上限反压（D6）+ 末级 Flow 输出级（D15） ***/
   val stall_clear = if (dualRamEn) (clr_full && io.init_done) else False
