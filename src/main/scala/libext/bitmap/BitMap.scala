@@ -69,16 +69,21 @@ class BitMap(val config: BitMapConfig) extends Component {
   cmpl_event.valid   := io.cmpl.valid && (!cmpl_hit_primary) && (!cmpl_hit_backup)
   cmpl_event.payload := cmpl_addr
 
-  /*** fetch 读请求（轮换拍发起，valid 保持到 fire） ***/
+  /*** fetch 读请求（轮换拍锁存地址，valid/payload 保持到 fire，符合 Stream 稳定性） ***/
   val primary_read_event, backup_read_event = Stream(UInt(addrW bits))
   val primary_read_valid = RegInit(False)
-  when(rotate_primary) { primary_read_valid := True } elsewhen (primary_read_event.fire) { primary_read_valid := False }
+  val primary_fetch_addr = Reg(UInt(addrW bits)) init (0)
+  when(rotate_primary) { primary_read_valid := True; primary_fetch_addr := primary_addr_next } elsewhen (primary_read_event.fire) { primary_read_valid := False }
   primary_read_event.valid   := primary_read_valid
-  primary_read_event.payload := primary_addr_next
+  primary_read_event.payload := primary_fetch_addr
   val backup_read_valid = RegInit(False)
-  when(rotate_backup) { backup_read_valid := True } elsewhen (backup_read_event.fire) { backup_read_valid := False }
+  val backup_fetch_addr = Reg(UInt(addrW bits)) init (1)
+  when(rotate_backup) { backup_read_valid := True; backup_fetch_addr := backup_addr_next } elsewhen (backup_read_event.fire) { backup_read_valid := False }
   backup_read_event.valid   := backup_read_valid
-  backup_read_event.payload := backup_addr_next
+  backup_read_event.payload := backup_fetch_addr
+  // fetch 在途（请求未 fire + fire 后读回未装载 fire..fire+3），供 dump 判定是否走 RAM 读
+  val primary_inflight = primary_read_valid || primary_read_event.fire || Delay(primary_read_event.fire, 1, init = False) || Delay(primary_read_event.fire, 2, init = False) || Delay(primary_read_event.fire, 3, init = False)
+  val backup_inflight  = backup_read_valid || backup_read_event.fire || Delay(backup_read_event.fire, 1, init = False) || Delay(backup_read_event.fire, 2, init = False) || Delay(backup_read_event.fire, 3, init = False)
 
   /*** 双 RAM 清理引擎（D5/D6：信用计数 + clr_ptr，先读后写 0） ***/
   val clr_pending = Reg(UInt(log2Up(depth + 1) bits)) init (0)
@@ -110,7 +115,10 @@ class BitMap(val config: BitMapConfig) extends Component {
     when(init_addr === (depth - 1)) { init_running := False }
     init_addr := (init_addr === (depth - 1)) ? U(0, addrW bits) | (init_addr + 1)
   }
-  io.init_done := !init_running
+  // init_done 在最后一次写 0 完成后置位（消除对 WriteFirst bypass 的隐式依赖）
+  val init_done_reg = RegInit(False)
+  when(Delay(init_read.fire && (init_addr === (depth - 1)), 3, init = False)) { init_done_reg := True }
+  io.init_done := init_done_reg
 
   /*** dump 串行化查询（D9/G2：一次一个，旁路与读回统一出口同序） ***/
   val dump_event = Stream(UInt(addrW bits))
@@ -119,7 +127,7 @@ class BitMap(val config: BitMapConfig) extends Component {
     val dump_index     = io.dump.payload(0, idxW bits)
     val dump_hit_p     = dump_addr === primary_addr
     val dump_hit_b     = dump_addr === backup_addr
-    val dump_pending   = (dump_hit_p && primary_read_valid) || (dump_hit_b && backup_read_valid)
+    val dump_pending   = (dump_hit_p && primary_inflight) || (dump_hit_b && backup_inflight)
     val dump_bypass    = (dump_hit_p || dump_hit_b) && !dump_pending
     val dump_busy      = RegInit(False)
     io.dump.ready := !dump_busy
@@ -140,7 +148,11 @@ class BitMap(val config: BitMapConfig) extends Component {
     when(dump_rd_done || dump_bypass_d) { dump_busy := False } elsewhen (dump_fire) { dump_busy := True }
     io.dumpRsp.valid   := dump_rd_done || dump_bypass_d
     val dump_ram_data  = if (dualRamEn) ram1.io.rdata.payload else ram0.io.rdata.payload
-    io.dumpRsp.payload := dump_rd_done ? dump_ram_data(dump_index_d) | dump_bypass_val
+    // RAM 读回 OR 上响应拍仍承接该地址的 buffer 位（fetch 窗口内 cmpl 命中只置 buffer 不写 RAM）
+    val dump_buf_hit_p = dump_addr_cap === primary_addr
+    val dump_buf_hit_b = dump_addr_cap === backup_addr
+    val dump_buf_bit   = dump_buf_hit_p ? primary_bitmap(dump_index_d) | (dump_buf_hit_b ? backup_bitmap(dump_index_d) | False)
+    io.dumpRsp.payload := dump_rd_done ? (dump_ram_data(dump_index_d) | dump_buf_bit) | dump_bypass_val
   } else {
     dump_event.valid   := False
     dump_event.payload := 0
@@ -198,14 +210,14 @@ class BitMap(val config: BitMapConfig) extends Component {
   } otherwise {
     primary_bitmap := primary_bitmap |
       ((io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
-      (primary_read_finished ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
+      ((primary_read_finished && (primary_addr === primary_fetch_addr)) ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
   }
   when(rotate_backup) {
     backup_bitmap := (io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)
   } otherwise {
     backup_bitmap := backup_bitmap |
       ((io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
-      (backup_read_finished ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
+      ((backup_read_finished && (backup_addr === backup_fetch_addr)) ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
   }
 
   /*** avail 输出：头阻塞 valid + 双 RAM 清理上限反压（D6）+ 末级 Flow 输出级（D15） ***/

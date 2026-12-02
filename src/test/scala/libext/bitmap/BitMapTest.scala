@@ -20,6 +20,10 @@ case class BitMaoSimEnv(bitmapNum:Int,ramDataWidth:Int) extends BitMap(BitMapCon
     io.avail.ready#=true
   }
 
+  def waitInit(): Unit = {
+    while(!io.init_done.toBoolean) clockDomain.waitSampling()
+  }
+
   def mon()={
     var targetId=0
     while(true){
@@ -42,6 +46,7 @@ class BitMapTest extends FunSuite {
       dut.init()
       dut.clockDomain.forkStimulus(10)
       dut.clockDomain.waitSampling(10)
+      dut.waitInit()
       fork(dut.mon())
       for(index<- 0 until 1024){
         dut.sendTag(index)
@@ -54,6 +59,7 @@ class BitMapTest extends FunSuite {
       dut.init()
       dut.clockDomain.forkStimulus(10)
       dut.clockDomain.waitSampling(10)
+      dut.waitInit()
       fork(dut.mon())
       for(index<- 1023 to 0 by -1){
         dut.sendTag(index)
@@ -71,6 +77,7 @@ class BitMapTest extends FunSuite {
       }
       dut.clockDomain.forkStimulus(10)
       dut.clockDomain.waitSampling(10)
+      dut.waitInit()
       dut.io.avail.ready#=false
       fork(dut.mon())
       for(index<- 0 to 1023){
