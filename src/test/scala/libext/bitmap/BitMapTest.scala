@@ -294,4 +294,22 @@ class BitMapTest extends FunSuite {
     chk(xAfter.isEmpty, s"init_done(@$initDoneAt) 后不应有 X/Z：${xAfter.take(5).mkString("; ")}")
     println(s"[xstate] init 前 X 存在，init_done@$initDoneAt 后无 X/Z（VCD 波形断言）")
   }
+
+  /** 违约负例：同 entry 背靠背重发（不待 release）。第二轮 ptr0 到达时 entry0 仍 resident（首轮 16 笔未输出完）
+    * →命中 buffer 置位，随后轮换拍清零抹掉（depth≥3 契约外自然清 0）；即使走 RAM 亦被 clr 写 0 抹掉。
+    * 预期：第二轮丢 bit → 头阻塞停输出，got<32（记录违约后果，验证 spec 契约边界必要性）。
+    * 修正计划：原片段顺序双轮全量重发天然间隔 ≥depth×W 拍，clr 早已完成，实际不构成违约。 */
+  test("contract violation early reuse") {
+    dualCompiled.doSim { dut =>
+      SimTimeout(200000) // 20000 周期
+      dut.init(); dut.clockDomain.forkStimulus(10); dut.clockDomain.waitSampling(20)
+      dut.waitInit()
+      fork(dut.availMon(expectOrder = false)); fork(dut.releaseMon())
+      for (i <- 0 until 16) dut.sendCmpl(i) // 首轮 entry0
+      for (i <- 0 until 16) dut.sendCmpl(i) // 立即复用（违约：不待 release）
+      dut.clockDomain.waitSampling(4096)
+      println(s"[violation] 违约早复用：got=${dut.got.size}/32，released=${dut.released.sum}（预期丢 bit 停输出）")
+      dut.check(dut.got.size < 32, s"契约违例早复用应暴露丢 bit（第二轮无法全输出）, got ${dut.got.size}")
+    }
+  }
 }
