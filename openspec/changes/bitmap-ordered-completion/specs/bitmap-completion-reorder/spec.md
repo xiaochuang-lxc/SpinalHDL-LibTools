@@ -39,9 +39,9 @@ primary/backup buffer SHALL 在各自当前 entry 的全部指针均已输出后
 - **WHEN** 切换后 fetch 读尚未返回期间，`cmpl` 命中新地址
 - **THEN** 该 bit 先置入 buffer，fetch 读回以 OR 方式装载，窗口内置位被保留
 
-#### Scenario: 轮换当拍 incoming 完成经 bypass 回 buffer
-- **WHEN** 某 buffer 轮换当拍，`cmpl` 指向即将承接的 incoming 地址（地址寄存器尚为旧值，判 miss）
-- **THEN** 该 cmpl 走 RAM RMW；因 fetch 读滞后一拍且 WriteFirst bypass 覆盖读后 +2 拍写，fetch 读回携带该 bit 装入 buffer，本轮按序输出，不丢 bit、不死锁
+#### Scenario: 轮换当拍 incoming 完成不丢
+- **WHEN** 某 buffer 轮换当拍，`cmpl` 指向即将承接的 incoming 地址
+- **THEN** depth≥3 时地址寄存器尚为旧值判 miss，走 RAM RMW 经 fetch+2 bypass 回 buffer；depth=2 时 incoming 回绕等于旧地址判 hit，轮换拍装载保留该命中位；两种情形该 bit 均本轮装入 buffer 按序输出，不丢、不死锁
 
 #### Scenario: 首轮无初始 fetch
 - **WHEN** 上电 init 完成后进入首轮

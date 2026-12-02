@@ -204,16 +204,16 @@ class BitMap(val config: BitMapConfig) extends Component {
   }
   io.release.payload := U(ramDataWidth, log2Up(ramDataWidth + 1) bits)
 
-  /*** buffer 装载（轮换拍清 0；incoming cmpl 走 RAM 经 fetch bypass 回 buffer；非轮换拍 OR 累积 cmpl 命中与 fetch 读回） ***/
+  /*** buffer 装载（轮换拍保留命中位：depth=2 时 incoming==旧地址寄存器，命中即 incoming，保留防丢；depth≥3 轮换拍命中旧地址属契约外自然清 0；非轮换拍 OR 累积 cmpl 命中与 fetch 读回） ***/
   when(rotate_primary) {
-    primary_bitmap := B(0, ramDataWidth bits)
+    primary_bitmap := (io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)
   } otherwise {
     primary_bitmap := primary_bitmap |
       ((io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
       ((primary_read_finished && (primary_addr === primary_fetch_addr)) ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
   }
   when(rotate_backup) {
-    backup_bitmap := B(0, ramDataWidth bits)
+    backup_bitmap := (io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)
   } otherwise {
     backup_bitmap := backup_bitmap |
       ((io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)) |

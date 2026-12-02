@@ -59,6 +59,7 @@ cmpl 写与 clear 写均源自 RAM1 串行读回（同 latency=3），不可能�
 - **轮换当拍 incoming cmpl**：地址寄存器尚为旧值，cmpl 到 incoming 判 miss 走 RAM RMW。因 fetch valid 为寄存器（轮换 T 置位、T+1 才 fire），cmpl（组合 valid，T fire）读先于 fetch 读一拍；cmpl 写@T+3 = fetch 读(T+1)+2，被 MemWriteFirst bypass（覆盖 +0/+1/+2，源码核实）送入 fetch rdata → buffer 本轮拿到该 bit。双 RAM 镜像写同源，RAM0 fetch 读同样 bypass 掉 T+3 镜像写，行为与单 RAM 一致。
 - 理由：正确性由 WriteFirst bypass + fetch 寄存 valid 保证；命中用寄存器输出缩短组合路径。
 - 约束：依赖 readLatency=3（bypass 覆盖 +2）与 cmpl>fetch 优先级；若改 readLatency 或优先级需重核。
+- **depth=2 边界**：incoming 地址回绕等于旧地址寄存器，轮换拍 cmpl 判 hit；故轮换拍装载保留命中位（`(cmpl.valid && hit) ? oh | 0`）防丢。depth≥3 轮换拍命中旧地址属契约外，该条件自然清 0。保留逻辑在 buffer 装载 mux，不在 cmpl→arbiter 关键路径。
 - 备选：next_addr anticipate（命中直接进 buffer，不依赖 bypass）——正确但多一级组合逻辑、时序较差，否决。
 
 ### D9: dump 统一串行化（G2）
