@@ -59,12 +59,12 @@ class BitMap(val config: BitMapConfig) extends Component {
   when(rotate_primary) { primary_addr := primary_addr_next }
   when(rotate_backup) { backup_addr := backup_addr_next }
 
-  /*** cmpl 译码与命中判定（D2：只比地址；G1：用 next_addr anticipate） ***/
+  /*** cmpl 译码与命中判定（D2：只比当前 entry 地址寄存器，短组合路径；轮换拍 incoming cmpl 判 miss 走 RAM，经 fetch+2 bypass 回 buffer） ***/
   val cmpl_addr        = io.cmpl.payload(ptrW - 1 downto idxW)
   val cmpl_index       = io.cmpl.payload(0, idxW bits)
   val cmpl_index_oh    = UIntToOh(cmpl_index)
-  val cmpl_hit_primary = cmpl_addr === primary_addr_next
-  val cmpl_hit_backup  = cmpl_addr === backup_addr_next
+  val cmpl_hit_primary = cmpl_addr === primary_addr
+  val cmpl_hit_backup  = cmpl_addr === backup_addr
   val cmpl_event       = Stream(UInt(addrW bits))
   cmpl_event.valid   := io.cmpl.valid && (!cmpl_hit_primary) && (!cmpl_hit_backup)
   cmpl_event.payload := cmpl_addr
@@ -204,16 +204,16 @@ class BitMap(val config: BitMapConfig) extends Component {
   }
   io.release.payload := U(ramDataWidth, log2Up(ramDataWidth + 1) bits)
 
-  /*** buffer 装载（D8/G1：轮换拍保留命中 incoming 的 cmpl；否则 OR 累积 cmpl 命中与 fetch 读回） ***/
+  /*** buffer 装载（轮换拍清 0；incoming cmpl 走 RAM 经 fetch bypass 回 buffer；非轮换拍 OR 累积 cmpl 命中与 fetch 读回） ***/
   when(rotate_primary) {
-    primary_bitmap := (io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)
+    primary_bitmap := B(0, ramDataWidth bits)
   } otherwise {
     primary_bitmap := primary_bitmap |
       ((io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
       ((primary_read_finished && (primary_addr === primary_fetch_addr)) ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
   }
   when(rotate_backup) {
-    backup_bitmap := (io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)
+    backup_bitmap := B(0, ramDataWidth bits)
   } otherwise {
     backup_bitmap := backup_bitmap |
       ((io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
