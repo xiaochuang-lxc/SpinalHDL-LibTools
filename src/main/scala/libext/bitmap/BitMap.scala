@@ -41,7 +41,7 @@ class BitMap(val config: BitMapConfig) extends Component {
     else ((addr === U(depth - 1, addrW bits)) ? U(0, addrW bits) | (addr + U(1, addrW bits)))
   }
 
-  /*** RAM 例化：单份用 ram0；双份 ram0=fetch 读、ram1=cmpl/clear/init/dump 读，两份镜像写 ***/
+  /*** RAM 例化：单份用 ram0；双份 ram0=fetch+dump 读、ram1=cmpl/clear/init 读，两份镜像写 ***/
   val ram0 = MemWriteFirst(Bits(ramDataWidth bits), depth, 3)
   val ram1 = dualRamEn generate MemWriteFirst(Bits(ramDataWidth bits), depth, 3)
 
