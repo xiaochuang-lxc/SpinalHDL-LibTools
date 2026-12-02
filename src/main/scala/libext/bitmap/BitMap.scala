@@ -196,9 +196,9 @@ class BitMap(val config: BitMapConfig) extends Component {
   val backup_fetch_load = (backup_read_finished && !rotate_backup) ? ram0.io.rdata.payload | B(0, ramDataWidth bits)
   backup_bitmap := (rotate_backup ? B(0, ramDataWidth bits) | backup_bitmap) | backup_cmpl_set | backup_fetch_load
 
-  /*** avail 输出：头阻塞 valid + 双 RAM 清理上限反压（D6）+ 末级 Flow 输出级（D15） ***/
-  val stall_clear = if (dualRamEn) (clr_full && io.init_done) else False
-  avail_tmp.valid := (sel_primary ? primary_bitmap(bit_index) | backup_bitmap(bit_index)) && (!stall_clear)
+  /*** avail 输出：init_done 显式门控（两模式，init 未完不输出）+ 头阻塞 valid + 双 RAM 清理上限反压（D6）+ 末级 Flow 输出级（D15） ***/
+  val stall_clear = if (dualRamEn) clr_full else False
+  avail_tmp.valid := io.init_done && (sel_primary ? primary_bitmap(bit_index) | backup_bitmap(bit_index)) && (!stall_clear)
   bit_index := bit_index + U(avail_tmp.fire)
   avail_tmp.m2sPipe() <> io.avail
 }

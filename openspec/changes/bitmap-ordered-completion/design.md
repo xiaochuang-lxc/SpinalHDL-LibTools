@@ -49,6 +49,8 @@
 ### D6: 清理追上约束（clr_pending 上限反压）
 `clr_pending` 上限设 `N-1`（可配），达上限反压轮换（stall avail 末拍 fire）。保证清理落后扫描不足一轮，下一轮 fetch 不会读到未清旧 bit。
 - 理由：双 RAM fetch 不写 0 的硬约束；正常 clear 优先级高于 dump 且 cmpl 速率受消费速率约束，pending 稳定在小值，上限仅兜底。
+- **单 RAM 无需 clr_full**：单 RAM fetch 读后立即写 0（fetch 即清），entry 被取时原子清零，无独立清理 backlog，故 `stall_clear = if(dualRamEn) clr_full else False`。
+- **avail 显式门控 init_done（两模式）**：`avail_tmp.valid := io.init_done && buffer位 && !stall_clear`。init 未完不输出（不依赖外部 cmpl 门控的隐式保证，更稳健）。stall_clear 不再乘 init_done：init 期无轮换→clr_pending=0→clr_full 恒 False，该项冗余。
 - 备选：无上限靠优先级——cmpl 突发可能饿死 clear 致重复输出，否决。
 
 ### D7: 写端口无需仲裁

@@ -101,7 +101,7 @@ primary/backup buffer SHALL 在各自当前 entry 的全部指针均已输出后
 - **THEN** 统一 RAM 读延迟，读回按 fire 序返回，输出 Flow 与查询顺序一致，各读回 Delay 对齐各自 fire 拍 addr/index
 
 ### Requirement: 上电初始化
-模块 SHALL 在上电时以先读后写方式将全部 RAM entry 清 0，完成后置位 `init_done`（单比特）。init 期间 `cmpl`/`dump` SHALL 由外部以 `init_done` 门控，模块内部不缓冲。
+模块 SHALL 在上电时以先读后写方式将全部 RAM entry 清 0，完成后置位 `init_done`（单比特）。init 期间 `cmpl`/`dump` SHALL 由外部以 `init_done` 门控，模块内部不缓冲；`avail` SHALL 由内部 `init_done` 门控（init 未完不输出，两模式）。
 
 #### Scenario: 初始化完成
 - **WHEN** 上电后全部 entry 完成读+写 0
