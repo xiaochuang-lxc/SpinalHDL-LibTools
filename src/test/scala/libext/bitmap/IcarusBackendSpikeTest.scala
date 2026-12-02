@@ -44,6 +44,8 @@ class IcarusBackendSpikeTest extends FunSuite {
       dut.io.cmpl.valid #= true
       val probe1 = dut.io.cmpl.valid.toBoolean
       println("[probe1] same-thread read-after-write = " + probe1)
+      // 门禁断言：flush 延迟语义（写后读应见旧值），语义变更须报警
+      if (probe1) throw new AssertionError("[probe1] 写后读应见旧值（flush 延迟语义已变）")
       dut.clockDomain.waitSampling(2) // 让 true 生效并稳定
       dut.io.cmpl.valid #= false
       dut.clockDomain.waitSampling(2) // false 稳定
@@ -62,6 +64,8 @@ class IcarusBackendSpikeTest extends FunSuite {
       dut.clockDomain.waitSampling(3)
       println("[probe2] monitor same-edge read = " + monSameEdge + ", next-edge read = " + monNextEdge)
       println("[probe] 结论：同沿读" + (if (!monSameEdge) "见沿前旧值（与 Verilator 一致快照语义）" else "见 bypass 新值（需防同沿串扰）"))
+      // 门禁断言：同沿一致快照语义（§14.5 范式前提），语义变更须报警
+      if (monSameEdge || !monNextEdge) throw new AssertionError("[probe2] Icarus 同沿快照语义已变：same=" + monSameEdge + " next=" + monNextEdge)
     }
   }
 
@@ -91,6 +95,8 @@ class IcarusBackendSpikeTest extends FunSuite {
       val xBool = try { "value=" + dut.io.qb.toBoolean } catch { case e: Throwable => "threw: " + e }
       println("[xprobe] X UInt.toInt → " + xInt)
       println("[xprobe] X Bool.toBoolean → " + xBool)
+      // 门禁断言：X 读不抛异常（返回随机值）——X 断言走波形的前提，语义变更须报警
+      if (xInt.startsWith("threw") || xBool.startsWith("threw")) throw new AssertionError("[xprobe] X 读应不抛异常（语义已变）: " + xInt + " / " + xBool)
       dut.io.en #= true
       dut.io.d #= 0xA5
       dut.clockDomain.waitSampling(2)
