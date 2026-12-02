@@ -3,8 +3,8 @@ package libext.bitmap
 import org.scalatest.FunSuite
 import spinal.core.sim._
 import scala.collection.mutable.ArrayBuffer
-case class BitMaoSimEnv(bitmapNum:Int,ramDataWidth:Int) extends BitMap(bitmapNum = bitmapNum,ramDataWidth=ramDataWidth){
-  bitmapMem.mem.simPublic()
+case class BitMaoSimEnv(bitmapNum:Int,ramDataWidth:Int) extends BitMap(BitMapConfig(bitmapNum,ramDataWidth)){
+  ram0.mem.simPublic()
   val sendBitMap=ArrayBuffer[Int]()
   def sendTag(id:Int)={
     io.cmpl.valid#=true
@@ -66,8 +66,8 @@ class BitMapTest extends FunSuite {
   test("halt test"){
     SimConfig.withFstWave.compile(BitMaoSimEnv(1024,16)).doSim{dut=>
       dut.init()
-      for(index<-0 until dut.bitmapNum/dut.ramDataWidth){
-        setBigInt(dut.bitmapMem.mem,index,0)
+      for(index<-0 until dut.config.bitmapNum/dut.config.ramDataWidth){
+        setBigInt(dut.ram0.mem,index,0)
       }
       dut.clockDomain.forkStimulus(10)
       dut.clockDomain.waitSampling(10)

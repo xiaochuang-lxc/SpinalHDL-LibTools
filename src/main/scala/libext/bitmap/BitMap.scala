@@ -3,123 +3,220 @@ package libext.bitmap
 import spinal.core._
 import spinal.lib._
 import libext.memext.MemWriteFirst
-class BitMap(bitmapNum:Int,ramDataWidth:Int) extends Component{
-  require(isPow2(ramDataWidth))
-  require(bitmapNum%ramDataWidth==0)
-  val io=new Bundle{
-    val cmpl=slave(Flow(UInt(log2Up(bitmapNum) bits)))
-    val avail=master(Stream(UInt(log2Up(bitmapNum) bits)))
+
+/** BitMap 配置：完成指针乱序接收、严格按序输出、RAM+ping-pang 缓冲、release 清零信用流控。
+ *  bitmapNum 须为 ramDataWidth 整数倍且至少 2 个 entry（ping-pang）。 */
+case class BitMapConfig(
+    bitmapNum: Int,
+    ramDataWidth: Int,
+    dualRamEn: Boolean = false,
+    dumpEn: Boolean = false
+) {
+  require(isPow2(ramDataWidth), "ramDataWidth 须为 2 的幂")
+  require(bitmapNum % ramDataWidth == 0, "bitmapNum 须为 ramDataWidth 整数倍")
+  require(bitmapNum >= 2 * ramDataWidth, "ping-pang 需至少 2 个 entry")
+  val depth: Int = bitmapNum / ramDataWidth
+  val ptrW: Int  = log2Up(bitmapNum)
+  val addrW: Int = log2Up(depth)
+  val idxW: Int  = log2Up(ramDataWidth)
+}
+
+class BitMap(val config: BitMapConfig) extends Component {
+  import config._
+
+  val io = new Bundle {
+    val cmpl      = slave Flow (UInt(ptrW bits))                       // 乱序完成指针输入（无反压）
+    val avail     = master Stream (UInt(ptrW bits))                    // 严格按序输出已完成指针
+    val release   = master Flow (UInt(log2Up(ramDataWidth + 1) bits))  // 清零信用：恒为 ramDataWidth
+    val dump      = dumpEn generate (slave Stream (UInt(ptrW bits)))   // 状态查询输入
+    val dumpRsp   = dumpEn generate (master Flow (Bool()))             // 查询结果（与查询同序）
+    val init_done = out Bool()                                         // 上电初始化完成
   }
   noIoPrefix()
-  /** ********************************************************************************************************
-   * bit map Mem Inst(极限情况可考虑采用双端口RAM进行读端口的复制)
-   * *********************************************************************************************************/
-  val bitmapMem=MemWriteFirst(Bits(ramDataWidth bits),bitmapNum/ramDataWidth,3)
-  /** ********************************************************************************************************
-   * ping-pang data struct
-   * *********************************************************************************************************/
-  val sel_primary=RegInit(True)
-  val primary_bitmap=Reg(Bits(ramDataWidth bits)) init(0)
-  val backup_bitmap=Reg(Bits(ramDataWidth bits)) init(0)
-  val bit_index=UInt(log2Up(ramDataWidth) bits) setAsReg() init(0)
-  val primary_addr=UInt(log2Up(bitmapNum/ramDataWidth) bits) setAsReg() init(0)
-  val backup_addr=UInt(log2Up(bitmapNum/ramDataWidth) bits) setAsReg() init(1)
-  val cmpl_addr=io.cmpl.payload(log2Up(bitmapNum)-1 downto log2Up(ramDataWidth))
-  val cmpl_index=io.cmpl.payload(0,log2Up(ramDataWidth) bits)
-  val cmpl_index_oh=UIntToOh(cmpl_index)
-  val cmpl_hit_primary=cmpl_addr===primary_addr
-  val cmpl_hit_backup=cmpl_addr===backup_addr
-  /** ********************************************************************************************************
-   * output port assignment
-   * *********************************************************************************************************/
-  val avail_tmp=Stream(UInt(log2Up(bitmapNum) bits))
-  avail_tmp.payload:=sel_primary ?(primary_addr@@bit_index)|(backup_addr@@bit_index)
-  avail_tmp.valid:=sel_primary ?primary_bitmap(bit_index)|backup_bitmap(bit_index)
-  bit_index:=bit_index+U(avail_tmp.fire)
-  when(avail_tmp.fire && bit_index.andR){
-    sel_primary:= !sel_primary
+
+  /*** RAM 例化：单份用 ram0；双份 ram0=fetch 读、ram1=cmpl/clear/init/dump 读，两份镜像写 ***/
+  val ram0 = MemWriteFirst(Bits(ramDataWidth bits), depth, 3)
+  val ram1 = dualRamEn generate MemWriteFirst(Bits(ramDataWidth bits), depth, 3)
+
+  /*** ping-pang 状态 ***/
+  val sel_primary    = RegInit(True)
+  val primary_bitmap = Reg(Bits(ramDataWidth bits)) init (0)
+  val backup_bitmap  = Reg(Bits(ramDataWidth bits)) init (0)
+  val bit_index      = UInt(idxW bits) setAsReg () init (0)
+  val primary_addr   = UInt(addrW bits) setAsReg () init (0)
+  val backup_addr    = UInt(addrW bits) setAsReg () init (1)
+
+  /*** 头阻塞按序扫描：bit_index 指向下一待输出指针，仅 fire 才前进（D1） ***/
+  val avail_tmp = Stream(UInt(ptrW bits))
+  avail_tmp.payload := sel_primary ? (primary_addr @@ bit_index) | (backup_addr @@ bit_index)
+
+  /*** 轮换与 next_addr anticipate（D8/G1：轮换拍命中判定用下一地址） ***/
+  val rotate_primary    = avail_tmp.fire && bit_index.andR && sel_primary
+  val rotate_backup     = avail_tmp.fire && bit_index.andR && (!sel_primary)
+  val primary_addr_next = rotate_primary ? ((backup_addr === (depth - 1)) ? U(0, addrW bits) | (backup_addr + 1)) | primary_addr
+  val backup_addr_next  = rotate_backup ? ((primary_addr === (depth - 1)) ? U(0, addrW bits) | (primary_addr + 1)) | backup_addr
+  when(rotate_primary || rotate_backup) { sel_primary := !sel_primary }
+  when(rotate_primary) { primary_addr := primary_addr_next }
+  when(rotate_backup) { backup_addr := backup_addr_next }
+
+  /*** cmpl 译码与命中判定（D2：只比地址；G1：用 next_addr anticipate） ***/
+  val cmpl_addr        = io.cmpl.payload(ptrW - 1 downto idxW)
+  val cmpl_index       = io.cmpl.payload(0, idxW bits)
+  val cmpl_index_oh    = UIntToOh(cmpl_index)
+  val cmpl_hit_primary = cmpl_addr === primary_addr_next
+  val cmpl_hit_backup  = cmpl_addr === backup_addr_next
+  val cmpl_event       = Stream(UInt(addrW bits))
+  cmpl_event.valid   := io.cmpl.valid && (!cmpl_hit_primary) && (!cmpl_hit_backup)
+  cmpl_event.payload := cmpl_addr
+
+  /*** fetch 读请求（轮换拍发起，valid 保持到 fire） ***/
+  val primary_read_event, backup_read_event = Stream(UInt(addrW bits))
+  val primary_read_valid = RegInit(False)
+  when(rotate_primary) { primary_read_valid := True } elsewhen (primary_read_event.fire) { primary_read_valid := False }
+  primary_read_event.valid   := primary_read_valid
+  primary_read_event.payload := primary_addr_next
+  val backup_read_valid = RegInit(False)
+  when(rotate_backup) { backup_read_valid := True } elsewhen (backup_read_event.fire) { backup_read_valid := False }
+  backup_read_event.valid   := backup_read_valid
+  backup_read_event.payload := backup_addr_next
+
+  /*** 双 RAM 清理引擎（D5/D6：信用计数 + clr_ptr，先读后写 0） ***/
+  val clr_pending = Reg(UInt(log2Up(depth + 1) bits)) init (0)
+  val clr_ptr     = UInt(addrW bits) setAsReg () init (0)
+  val clr_read    = Stream(UInt(addrW bits))
+  val clr_rd_done = Delay(clr_read.fire, 3, init = False)
+  val clr_waddr   = Delay(clr_read.payload, 3)
+  val clr_full    = clr_pending === (depth - 1)
+  if (dualRamEn) {
+    clr_read.valid   := clr_pending =/= 0
+    clr_read.payload := clr_ptr
+    val clr_inc = rotate_primary || rotate_backup
+    when(clr_inc && !clr_read.fire) { clr_pending := clr_pending + 1 } elsewhen (!clr_inc && clr_read.fire) { clr_pending := clr_pending - 1 }
+    when(clr_read.fire) { clr_ptr := (clr_ptr === (depth - 1)) ? U(0, addrW bits) | (clr_ptr + 1) }
+  } else {
+    clr_read.valid   := False
+    clr_read.payload := 0
   }
-  /** ********************************************************************************************************
-   * ping-pang assignment
-   * *********************************************************************************************************/
-  val primary_read_event,backup_read_event=Stream(UInt(log2Up(bitmapNum/ramDataWidth) bits))
-  val backup_read_finished=Delay(backup_read_event.fire,3,init = False)
-  val primary_read_finished=Delay(primary_read_event.fire,3,init = False)
-  //addr assignment
-  when(avail_tmp.fire && bit_index.andR && sel_primary){
-    primary_addr:=(backup_addr===(bitmapNum/ramDataWidth-1))?U(0,log2Up(bitmapNum/ramDataWidth) bits)|(backup_addr+1)
+
+  /*** 上电初始化（D10：专用扫描引擎，先读后写 0 全表；单 RAM 并入 ram0 仲裁，双 RAM 走 ram1） ***/
+  val init_running = RegInit(True)
+  val init_addr    = UInt(addrW bits) setAsReg () init (0)
+  val init_read    = Stream(UInt(addrW bits))
+  init_read.valid   := init_running
+  init_read.payload := init_addr
+  val init_rd_done  = Delay(init_read.fire, 3, init = False)
+  val init_waddr    = Delay(init_read.payload, 3)
+  when(init_read.fire) {
+    when(init_addr === (depth - 1)) { init_running := False }
+    init_addr := (init_addr === (depth - 1)) ? U(0, addrW bits) | (init_addr + 1)
   }
-  when(avail_tmp.fire && bit_index.andR && (!sel_primary)){
-    backup_addr:= (primary_addr===(bitmapNum/ramDataWidth-1))?U(0,log2Up(bitmapNum/ramDataWidth) bits)|(primary_addr+1)
+  io.init_done := !init_running
+
+  /*** dump 串行化查询（D9/G2：一次一个，旁路与读回统一出口同序） ***/
+  val dump_event = Stream(UInt(addrW bits))
+  if (dumpEn) {
+    val dump_addr      = io.dump.payload(ptrW - 1 downto idxW)
+    val dump_index     = io.dump.payload(0, idxW bits)
+    val dump_hit_p     = dump_addr === primary_addr
+    val dump_hit_b     = dump_addr === backup_addr
+    val dump_pending   = (dump_hit_p && primary_read_valid) || (dump_hit_b && backup_read_valid)
+    val dump_bypass    = (dump_hit_p || dump_hit_b) && !dump_pending
+    val dump_busy      = RegInit(False)
+    io.dump.ready := !dump_busy
+    val dump_fire      = io.dump.fire
+    val dump_addr_cap  = Reg(UInt(addrW bits)) init (0)
+    val dump_index_cap = Reg(UInt(idxW bits)) init (0)
+    when(dump_fire) { dump_addr_cap := dump_addr; dump_index_cap := dump_index }
+    // RAM 读路径：pending 保持到 fire
+    val dump_rd_pending = RegInit(False)
+    when(dump_fire && !dump_bypass) { dump_rd_pending := True } elsewhen (dump_event.fire) { dump_rd_pending := False }
+    dump_event.valid   := dump_rd_pending
+    dump_event.payload := dump_addr_cap
+    val dump_rd_done   = Delay(dump_event.fire, 3, init = False)
+    val dump_index_d   = Delay(dump_index_cap, 3)
+    // 旁路路径：打一拍与读回统一出口
+    val dump_bypass_d   = RegNext(dump_fire && dump_bypass, False)
+    val dump_bypass_val = RegNext(dump_hit_p ? primary_bitmap(dump_index) | backup_bitmap(dump_index))
+    when(dump_rd_done || dump_bypass_d) { dump_busy := False } elsewhen (dump_fire) { dump_busy := True }
+    io.dumpRsp.valid   := dump_rd_done || dump_bypass_d
+    val dump_ram_data  = if (dualRamEn) ram1.io.rdata.payload else ram0.io.rdata.payload
+    io.dumpRsp.payload := dump_rd_done ? dump_ram_data(dump_index_d) | dump_bypass_val
+  } else {
+    dump_event.valid   := False
+    dump_event.payload := 0
   }
-  // bitmap set
-  when(avail_tmp.fire && bit_index.andR && sel_primary){
-    primary_bitmap.clearAll()
-  }otherwise{
-    primary_bitmap:=primary_bitmap|(Repeat(io.cmpl.valid&&cmpl_hit_primary,ramDataWidth)&cmpl_index_oh)|(Repeat(primary_read_finished,ramDataWidth)&bitmapMem.io.rdata.payload)
+
+  /*** 读仲裁（lowerFirst=低 index 高优先级；dump 末位最低） ***/
+  val dump_sources = if (dumpEn) Seq(dump_event) else Seq()
+  if (dualRamEn) {
+    // RAM0 仅 fetch（双源 lowerFirst）；RAM1：init > cmpl > clear > dump
+    val fetch_cmd = StreamArbiterFactory().lowerFirst.transactionLock.on(Seq(primary_read_event, backup_read_event))
+    fetch_cmd.toFlow <> ram0.io.rcmd
+    val rd_cmd1 = StreamArbiterFactory().lowerFirst.transactionLock.on(Seq(init_read, cmpl_event, clr_read) ++ dump_sources)
+    rd_cmd1.toFlow <> ram1.io.rcmd
+  } else {
+    // 单 RAM：init > cmpl > primary > backup > dump
+    val rd_cmd = StreamArbiterFactory().lowerFirst.transactionLock.on(Seq(init_read, cmpl_event, primary_read_event, backup_read_event) ++ dump_sources)
+    rd_cmd.toFlow <> ram0.io.rcmd
   }
-  when(avail_tmp.fire && bit_index.andR && (!sel_primary)){
-    backup_bitmap.clearAll()
-  }otherwise{
-    backup_bitmap:=backup_bitmap|(Repeat(io.cmpl.valid&&cmpl_hit_backup,ramDataWidth)&cmpl_index_oh)|(Repeat(backup_read_finished,ramDataWidth)&bitmapMem.io.rdata.payload)
-  }
-  backup_read_event.valid.setAsReg()
-  when(avail_tmp.fire && bit_index.andR && (!sel_primary)){ //read ram request generation
-    backup_read_event.valid.set()
-  }elsewhen(backup_read_event.fire){
-    backup_read_event.valid.clear()
-  }
-  primary_read_event.valid.setAsReg()
-  when(avail_tmp.fire && bit_index.andR && sel_primary){ //read ram request generation
-    primary_read_event.valid.set()
-  }elsewhen(primary_read_event.fire){
-    primary_read_event.valid.clear()
-  }
-  primary_read_event.payload:=primary_addr
-  backup_read_event.payload:=backup_addr
-  /** ********************************************************************************************************
-   * bitmap clear request generation
-   * *********************************************************************************************************/
-  val clear_addr=UInt(log2Up(bitmapNum/ramDataWidth) bits) setAsReg() init(0)
-  val clear_event=Stream(UInt(log2Up(bitmapNum/ramDataWidth) bits))
-  clear_event.valid:=clear_addr=/=(Mux(sel_primary,primary_addr,backup_addr))
-  when(clear_event.fire){
-    when(clear_addr===(bitmapNum/ramDataWidth-1)){
-      clear_addr.clearAll()
-    }otherwise{
-      clear_addr:=clear_addr+1
+
+  /*** 读回标记与写回 mux（写源源自同一 RAM 读口串行读回，不同拍） ***/
+  val cmpl_valid_mem_read = Delay(cmpl_event.fire, 3, init = False)
+  val cmpl_index_oh_update = Delay(cmpl_index_oh, 3)
+  val cmpl_waddr           = Delay(cmpl_event.payload, 3)
+  val primary_read_finished = Delay(primary_read_event.fire, 3, init = False)
+  val backup_read_finished  = Delay(backup_read_event.fire, 3, init = False)
+
+  if (dualRamEn) {
+    // 镜像写：cmpl RMW 置位 / clear 写 0 / init 写 0，两份 RAM 同写（D7）
+    val wen_mux   = cmpl_valid_mem_read || clr_rd_done || init_rd_done
+    val waddr_mux = cmpl_valid_mem_read ? cmpl_waddr | (clr_rd_done ? clr_waddr | init_waddr)
+    val wdata_mux = cmpl_valid_mem_read ? (cmpl_index_oh_update | ram1.io.rdata.payload) | B(0, ramDataWidth bits)
+    ram0.io.wen := wen_mux; ram0.io.waddr := waddr_mux; ram0.io.wdata := wdata_mux
+    ram1.io.wen := wen_mux; ram1.io.waddr := waddr_mux; ram1.io.wdata := wdata_mux
+    io.release.valid := clr_rd_done
+  } else {
+    // 单 RAM：cmpl RMW 置位 / fetch 整 entry 写 0 / init 写 0
+    val fetch_wen   = Delay(primary_read_event.fire || backup_read_event.fire, 3, init = False)
+    val fetch_waddr = Delay(primary_read_event.fire ? primary_read_event.payload | backup_read_event.payload, 3)
+    when(cmpl_valid_mem_read) {
+      ram0.io.wen := True; ram0.io.waddr := cmpl_waddr; ram0.io.wdata := cmpl_index_oh_update | ram0.io.rdata.payload
+    } elsewhen (fetch_wen) {
+      ram0.io.wen := True; ram0.io.waddr := fetch_waddr; ram0.io.wdata := B(0, ramDataWidth bits)
+    } elsewhen (init_rd_done) {
+      ram0.io.wen := True; ram0.io.waddr := init_waddr; ram0.io.wdata := B(0, ramDataWidth bits)
+    } otherwise {
+      ram0.io.wen := False; ram0.io.waddr := 0; ram0.io.wdata := 0
     }
+    io.release.valid := rotate_primary || rotate_backup
   }
-  clear_event.payload:=clear_addr
-  /** ********************************************************************************************************
-   * ram read(read after write)
-   * cmpl read first
-   * primary backup read second
-   * bitmap clear read last
-   * *********************************************************************************************************/
-  val cmpl_event=Stream(UInt(log2Up(bitmapNum/ramDataWidth) bits))
-  cmpl_event.valid:=io.cmpl.valid && (!cmpl_hit_backup) && (!cmpl_hit_primary)
-  cmpl_event.payload:=cmpl_addr
-  val rd_cmd=StreamArbiterFactory().lowerFirst.transactionLock.on(Seq(cmpl_event,primary_read_event,backup_read_event,clear_event))
-  rd_cmd.toFlow<>bitmapMem.io.rcmd
-  /** ********************************************************************************************************
-   * ram write(read after write)
-   * cmpl_write
-   * backup
-   * bitmap clear read last
-   * *********************************************************************************************************/
-    val cmpl_valid_mem_read=Delay(cmpl_event.fire,3,init = False)
-  val clear_event_read_finished=Delay(clear_event.fire,3,init = False)
-  val cmpl_index_oh_update=Delay(cmpl_index_oh,3)
-  bitmapMem.io.wen:=cmpl_valid_mem_read || clear_event_read_finished
-  bitmapMem.io.waddr:=Delay(bitmapMem.io.rcmd.payload,3)
-  when(cmpl_valid_mem_read){
-    bitmapMem.io.wdata:=cmpl_index_oh_update|bitmapMem.io.rdata.payload
-  }otherwise{//clear bitmap
-    bitmapMem.io.wdata:=0
+  io.release.payload := U(ramDataWidth, log2Up(ramDataWidth + 1) bits)
+
+  /*** buffer 装载（D8/G1：轮换拍保留命中 incoming 的 cmpl；否则 OR 累积 cmpl 命中与 fetch 读回） ***/
+  when(rotate_primary) {
+    primary_bitmap := (io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)
+  } otherwise {
+    primary_bitmap := primary_bitmap |
+      ((io.cmpl.valid && cmpl_hit_primary) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
+      (primary_read_finished ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
   }
-  avail_tmp.pipelined(true,true)<>io.avail
+  when(rotate_backup) {
+    backup_bitmap := (io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)
+  } otherwise {
+    backup_bitmap := backup_bitmap |
+      ((io.cmpl.valid && cmpl_hit_backup) ? cmpl_index_oh | B(0, ramDataWidth bits)) |
+      (backup_read_finished ? ram0.io.rdata.payload | B(0, ramDataWidth bits))
+  }
+
+  /*** avail 输出：头阻塞 valid + 双 RAM 清理上限反压（D6）+ 末级 Flow 输出级（D15） ***/
+  val stall_clear = if (dualRamEn) (clr_full && io.init_done) else False
+  avail_tmp.valid := (sel_primary ? primary_bitmap(bit_index) | backup_bitmap(bit_index)) && (!stall_clear)
+  bit_index := bit_index + U(avail_tmp.fire)
+  avail_tmp.m2sPipe() <> io.avail
 }
-object BitMapApp extends App{
-  SpinalSystemVerilog(new BitMap(1024,16)).printPruned()
+
+object BitMapApp extends App {
+  val cfg = SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false)
+  cfg.generateSystemVerilog(new BitMap(BitMapConfig(1024, 16))).printPruned()
+  cfg.generateSystemVerilog(new BitMap(BitMapConfig(1024, 16, dualRamEn = true, dumpEn = true)))
 }
