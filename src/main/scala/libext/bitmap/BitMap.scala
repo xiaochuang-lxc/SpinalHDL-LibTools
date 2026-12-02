@@ -114,7 +114,6 @@ class BitMap(val config: BitMapConfig) extends Component {
   val init_read    = Stream(UInt(addrW bits))
   init_read.valid   := init_running
   init_read.payload := scan_ptr
-  val init_rd_done  = Delay(init_read.fire, 3, init = False)
   val init_last_fire = init_read.fire && (scan_ptr === U(depth - 1, addrW bits))
   when(init_last_fire) { init_running := False }
   // 扫描指针推进：init fire 与 clr fire 互斥，共用 wrapInc
@@ -165,36 +164,33 @@ class BitMap(val config: BitMapConfig) extends Component {
     rd_cmd.toFlow <> ram0.io.rcmd
   }
 
-  /*** 读回标记与写回（写源源自同一 RAM 读口串行读回，不同拍） ***/
+  /*** 读回标记与写回（写源源自同一 RAM 读口串行读回，写源 fire 互斥→写回标记互斥） ***/
   val cmpl_valid_mem_read  = Delay(cmpl_event.fire, 3, init = False)
   val cmpl_index_oh_update = Delay(cmpl_index_oh, 3)
-  // 写地址：各写源 fire 地址先 mux 再共享一级 Delay（省多份地址延迟寄存器）
+  // 写地址/写使能：各写源 fire 先 mux/OR 再共享一级 Delay（先或再打拍：wen 由寄存器直驱缩短输出路径，省多份延迟链）
   val wr_addr_fire = if (dualRamEn) {
     cmpl_event.fire ? cmpl_event.payload | (clr_read.fire ? clr_read.payload | init_read.payload)
   } else {
     cmpl_event.fire ? cmpl_event.payload | (primary_read_event.fire ? primary_read_event.payload | (backup_read_event.fire ? backup_read_event.payload | init_read.payload))
   }
+  val wr_fire = if (dualRamEn) {
+    cmpl_event.fire || clr_read.fire || init_read.fire
+  } else {
+    cmpl_event.fire || primary_read_event.fire || backup_read_event.fire || init_read.fire
+  }
   val wr_waddr = Delay(wr_addr_fire, 3)
+  val wr_wen   = Delay(wr_fire, 3, init = False)
+  // 写数据：cmpl RMW 置位（oh | 读回），其余写源（fetch/clr/init）写 0；写源互斥故 mux 即可
+  val cmpl_ram_data = if (dualRamEn) ram1.io.rdata.payload else ram0.io.rdata.payload
+  val wr_wdata      = cmpl_valid_mem_read ? (cmpl_index_oh_update | cmpl_ram_data) | B(0, ramDataWidth bits)
 
   if (dualRamEn) {
-    // 镜像写：cmpl RMW 置位 / clear 写 0 / init 写 0，两份 RAM 同写（D7）
-    val wen_mux   = cmpl_valid_mem_read || clr_rd_done || init_rd_done
-    val wdata_mux = cmpl_valid_mem_read ? (cmpl_index_oh_update | ram1.io.rdata.payload) | B(0, ramDataWidth bits)
-    ram0.io.wen := wen_mux; ram0.io.waddr := wr_waddr; ram0.io.wdata := wdata_mux
-    ram1.io.wen := wen_mux; ram1.io.waddr := wr_waddr; ram1.io.wdata := wdata_mux
+    // 镜像写：两份 RAM 同写（D7）
+    ram0.io.wen := wr_wen; ram0.io.waddr := wr_waddr; ram0.io.wdata := wr_wdata
+    ram1.io.wen := wr_wen; ram1.io.waddr := wr_waddr; ram1.io.wdata := wr_wdata
     io.release.valid := clr_rd_done
   } else {
-    // 单 RAM：cmpl RMW 置位 / fetch 整 entry 写 0 / init 写 0
-    val fetch_wen = primary_read_finished || backup_read_finished
-    when(cmpl_valid_mem_read) {
-      ram0.io.wen := True; ram0.io.waddr := wr_waddr; ram0.io.wdata := cmpl_index_oh_update | ram0.io.rdata.payload
-    } elsewhen (fetch_wen) {
-      ram0.io.wen := True; ram0.io.waddr := wr_waddr; ram0.io.wdata := B(0, ramDataWidth bits)
-    } elsewhen (init_rd_done) {
-      ram0.io.wen := True; ram0.io.waddr := wr_waddr; ram0.io.wdata := B(0, ramDataWidth bits)
-    } otherwise {
-      ram0.io.wen := False; ram0.io.waddr := 0; ram0.io.wdata := 0
-    }
+    ram0.io.wen := wr_wen; ram0.io.waddr := wr_waddr; ram0.io.wdata := wr_wdata
     io.release.valid := rotate_primary || rotate_backup
   }
   io.release.payload := U(ramDataWidth, log2Up(ramDataWidth + 1) bits)
