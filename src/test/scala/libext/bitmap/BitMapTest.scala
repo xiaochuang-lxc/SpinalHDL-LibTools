@@ -253,4 +253,45 @@ class BitMapTest extends FunSuite {
       }
     }
   }
+
+  /** X 态场景（Task 0 实证：X 读返回随机值不抛异常，故 X 断言必须走波形）：
+    * ① init 前 avail_payload 为 X；② init_done 后 avail_payload/ram0_rdata_payload/avail_valid 无 X/Z。 */
+  test("x state pre-init eliminated post-init") {
+    dutCompiled.doSim { dut =>
+      SimTimeout(100000)
+      dut.init(); dut.clockDomain.forkStimulus(10)
+      dut.clockDomain.waitSampling(20)
+      dut.check(!dut.io.init_done.toBoolean, "init 早期不应 done")
+      dut.waitInit()
+      dut.clockDomain.waitSampling(50)
+    }
+    // 波形断言：取最新生成的 VCD（allocateWorkspace 可能加 _N 后缀）
+    val dirs = new java.io.File("simWorkspace").listFiles().filter(d => d.isDirectory && d.getName.startsWith("BitMapSimEnv"))
+    val vcd = dirs.map(d => new java.io.File(d, "test/wave.vcd")).filter(_.exists()).maxBy(_.lastModified())
+    val lines = scala.io.Source.fromFile(vcd).getLines().toList
+    def codeOf(name: String): String =
+      lines.find(l => l.startsWith("$var") && l.split(" ")(4) == name).map(_.split(" ")(3)).get
+    val payCode = codeOf("avail_payload"); val rdCode = codeOf("ram0_rdata_payload")
+    val doneCode = codeOf("init_done"); val avCode = codeOf("avail_valid")
+    var t = 0L; var initDoneAt = -1L; var initialX = false
+    var xAfter = List[String]()
+    for (l <- lines) {
+      if (l.startsWith("#")) t = l.substring(1).toLong
+      else if (l.startsWith("b")) {
+        val sp = l.indexOf(' '); val v = l.substring(1, sp); val c = l.substring(sp + 1)
+        val hasXZ = v.exists(ch => ch == 'x' || ch == 'z')
+        if (t == 0 && c == payCode && hasXZ) initialX = true
+        if (initDoneAt >= 0 && t > initDoneAt && (c == payCode || c == rdCode) && hasXZ) xAfter ::= s"$t $c=$v"
+      } else if (l.length >= 2 && "01xz".contains(l(0))) {
+        val v = l(0); val c = l.substring(1)
+        if (c == doneCode && v == '1' && initDoneAt < 0) initDoneAt = t
+        if (initDoneAt >= 0 && t > initDoneAt && c == avCode && (v == 'x' || v == 'z')) xAfter ::= s"$t avail_valid=$v"
+      }
+    }
+    def chk(cond: Boolean, msg: String): Unit = if (!cond) { println("[FAIL] " + msg); throw new AssertionError(msg) }
+    chk(initialX, s"init 前 avail_payload 应为 X（4 态），VCD=${vcd.getPath}")
+    chk(initDoneAt > 0, "VCD 中应观察到 init_done 置位")
+    chk(xAfter.isEmpty, s"init_done(@$initDoneAt) 后不应有 X/Z：${xAfter.take(5).mkString("; ")}")
+    println(s"[xstate] init 前 X 存在，init_done@$initDoneAt 后无 X/Z（VCD 波形断言）")
+  }
 }
