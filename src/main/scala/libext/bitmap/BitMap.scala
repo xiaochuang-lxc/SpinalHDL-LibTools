@@ -49,9 +49,9 @@ class BitMap(val config: BitMapConfig) extends Component {
   val sel_primary    = RegInit(True)
   val primary_bitmap = Reg(Bits(ramDataWidth bits)) init (0)
   val backup_bitmap  = Reg(Bits(ramDataWidth bits)) init (0)
-  val bit_index      = UInt(idxW bits) setAsReg () init (0)
-  val primary_addr   = UInt(addrW bits) setAsReg () init (0)
-  val backup_addr    = UInt(addrW bits) setAsReg () init (1)
+  val bit_index      = UInt(idxW bits).setAsReg() init (0)
+  val primary_addr   = UInt(addrW bits).setAsReg() init (0)
+  val backup_addr    = UInt(addrW bits).setAsReg() init (1)
 
   /*** 头阻塞按序扫描：bit_index 指向下一待输出指针，仅 fire 才前进（D1） ***/
   val avail_tmp = Stream(UInt(ptrW bits))
@@ -92,7 +92,7 @@ class BitMap(val config: BitMapConfig) extends Component {
   val backup_read_finished  = Delay(backup_read_event.fire, 3, init = False)
 
   /*** 共享扫描指针：init 与 clr 互斥相位复用同一计数器（init 先扫全表，clr 后按消耗清理） ***/
-  val scan_ptr = UInt(addrW bits) setAsReg () init (0)
+  val scan_ptr = UInt(addrW bits).setAsReg() init (0)
 
   /*** 双 RAM 清理引擎（D5/D6：信用计数，先读后写 0） ***/
   val clr_pending = Reg(UInt(log2Up(depth + 1) bits)) init (0)

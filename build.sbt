@@ -2,15 +2,21 @@ name := "libTools"
 
 version := "0.1"
 
-scalaVersion := "2.11.12"
+// 版本栈对齐 SpinalHDL-TB（third_party/SpinalHDL-TB，dev@0b135ce）：Scala 2.13.16 / SpinalHDL 1.15.0 / sbt 1.5.8
+scalaVersion := "2.13.16"
 
-val spinalVersion = "1.11.0"
+val spinalVersion = "1.15.0"
+
+// SpinalHDL-TB 验证库（vsc 约束随机/覆盖率等）以 git submodule 源码引用（spinal-dv skill §T1 硬性规则，相对路径）
+lazy val spinalHdlTb = RootProject(file("third_party/SpinalHDL-TB"))
+
+lazy val root = (project in file(".")).dependsOn(spinalHdlTb)
 
 libraryDependencies ++= Seq(
-  "com.github.spinalhdl" % "spinalhdl-core_2.11" % spinalVersion,
-  "com.github.spinalhdl" % "spinalhdl-lib_2.11" % spinalVersion,
-  "org.scalatest" %% "scalatest" % "3.0.8" % "test",
-  compilerPlugin("com.github.spinalhdl" % "spinalhdl-idsl-plugin_2.11" % spinalVersion)
+  "com.github.spinalhdl" % "spinalhdl-core_2.13" % spinalVersion,
+  "com.github.spinalhdl" % "spinalhdl-lib_2.13" % spinalVersion,
+  "org.scalatest" %% "scalatest" % "3.2.19" % "test",
+  compilerPlugin("com.github.spinalhdl" % "spinalhdl-idsl-plugin_2.13" % spinalVersion)
 )
 
 // SpinalSim 需 fork 独立 JVM 运行仿真（Verilator 后端要求，见 VerilatorBackend.checks）

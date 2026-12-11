@@ -1,0 +1,4 @@
+[submodule "third_party/SpinalHDL-TB"]
+	path = third_party/SpinalHDL-TB
+	url = https://github.com/xiaochuang-lxc/SpinalHDL-TB.git
+	branch = dev

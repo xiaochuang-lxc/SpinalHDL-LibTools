@@ -1,9 +1,9 @@
 package libext.bus.dataBus
 
-import org.scalatest.FunSuite
+import org.scalatest.funsuite.AnyFunSuite
 import spinal.core.sim._
 
-class DataBusShiftTest extends FunSuite {
+class DataBusShiftTest extends AnyFunSuite {
   val dutCompiled = SimConfig.withWave.compile(DataBusShiftSimEnv(DataBusConfig(512, true)))
   test("包长递增，每拍移出固定字节长度") {
     dutCompiled.doSim { dut =>

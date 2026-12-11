@@ -22,7 +22,7 @@ case class StreamFragmentFifoWithDrop[T <: Data](dataType: HardType[T], depth: I
   val ptrWidth = log2Up(depth + 1)
   val ram = Mem(Bits(dataType.getBitsWidth + 1 bits), depth)
   val write_ptr = Reg(UInt(ptrWidth bits)) init (0)
-  val write_ptr_tmp = cloneOf(write_ptr) setAsReg() init (0)
+  val write_ptr_tmp = cloneOf(write_ptr).setAsReg() init (0)
   val read_ptr = Reg(UInt(ptrWidth bits)) init (0)
   val read_ptr_next = cloneOf(read_ptr)
   val empty = write_ptr === read_ptr

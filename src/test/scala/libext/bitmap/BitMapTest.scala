@@ -1,6 +1,6 @@
 package libext.bitmap
 
-import org.scalatest.FunSuite
+import org.scalatest.funsuite.AnyFunSuite
 import spinal.core._
 import spinal.core.sim._
 import scala.collection.mutable
@@ -8,7 +8,7 @@ import scala.collection.mutable
 /** BitMap 功能回归（Icarus 后端，Task 0 实证可用）。
   * 修正计划两处：① SimTimeout 单位为仿真时间（ns），周期 10ns 须按 周期数×10 换算（ClockDomain.scala:106 已核实）；
   * ② 发送前必须 waitInit()——spec 契约 init 期间 cmpl 由外部门控，init 未完发 cmpl 会被 init 写 0 覆盖丢 bit。 */
-class BitMapTest extends FunSuite {
+class BitMapTest extends AnyFunSuite {
   val cfg = BitMapConfig(1024, 16)
   lazy val dutCompiled = SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
     .withIVerilog.withWave.compile(new BitMapSimEnv(cfg))

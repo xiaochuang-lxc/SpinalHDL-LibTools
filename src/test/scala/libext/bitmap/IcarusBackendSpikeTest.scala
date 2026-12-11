@@ -1,12 +1,12 @@
 package libext.bitmap
 
-import org.scalatest.FunSuite
+import org.scalatest.funsuite.AnyFunSuite
 import spinal.core._
 import spinal.core.sim._
 
 /** Task 0 硬门禁：实证 withIVerilog 后端运行时可用（IVerilogBackend 源码警告执行不兼容）。
   * 通过则保留为回归；失败必须停下回报，不得继续 DV 后续任务。 */
-class IcarusBackendSpikeTest extends FunSuite {
+class IcarusBackendSpikeTest extends AnyFunSuite {
   test("icarus backend spike") {
     SimConfig.withConfig(SpinalConfig(nameWhenByFile = false, genLineComments = true, mergeSyncProcess = false))
       .withIVerilog.withWave.compile(new BitMap(BitMapConfig(64, 16))).doSim { dut =>

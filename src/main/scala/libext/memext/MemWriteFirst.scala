@@ -15,7 +15,7 @@ case class MemWriteFirst[T <: Data](wordType: HardType[T], wordCount: Int,readLa
   /** ********************************************************************************************************
    *Mem Inst
    * *********************************************************************************************************/
-  val mem=Mem(wordType,wordCount) simPublic()
+  val mem=Mem(wordType,wordCount).simPublic()
   //write opreation
   mem.write(address = io.waddr,data = io.wdata,enable = io.wen)
   /** ********************************************************************************************************

@@ -12,8 +12,8 @@ case class RdataRefill(depth:Int,config: MemPortConfig,readLatency:Int) extends 
   val io=new Bundle{
     val write_mcd=slave(Flow(RdataRefillWritePayload(depth,config)))
     val rsp=master(MemRsp(config))
-    val alloc_id=master Stream(UInt(log2Up(depth)+1 bits))
-    val init_done=out Bool() setAsReg() init(False)
+    val alloc_id=master(Stream(UInt(log2Up(depth)+1 bits)))
+    val init_done=out(Bool()).setAsReg() init(False)
   }
   noIoPrefix()
   /*******************************************************************************************
@@ -60,7 +60,7 @@ case class RdataRefill(depth:Int,config: MemPortConfig,readLatency:Int) extends 
   /*******************************************************************************************
   mem分配，回收指针维护
   *******************************************************************************************/
-  val alloc_id,free_id=UInt(log2Up(depth)+1 bits) setAsReg() init(0)
+  val alloc_id,free_id=UInt(log2Up(depth)+1 bits).setAsReg() init(0)
   val full=(alloc_id.msb^free_id.msb) && (alloc_id(0,log2Up(depth) bits)===free_id(0,log2Up(depth) bits))
   val empty=alloc_id===free_id
 

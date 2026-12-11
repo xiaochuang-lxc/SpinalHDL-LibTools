@@ -1,6 +1,6 @@
 package libext.streamExt
 
-import org.scalatest.FunSuite
+import org.scalatest.funsuite.AnyFunSuite
 import spinal.core.sim._
 
 /**
@@ -12,7 +12,7 @@ import spinal.core.sim._
  *
  * testcase 编号对应拆解清单 T1-T14。
  */
-class ByteWrrTest extends FunSuite {
+class ByteWrrTest extends AnyFunSuite {
 
   /*** 配置与编译产物（lazy val：每 testcase 独立进程仅编译所需 DUT，复用 Verilator 缓存） ***/
   private val stdCfg      = ByteWrrConfig(4, 4096, 256)                 // 标准 4 通道
