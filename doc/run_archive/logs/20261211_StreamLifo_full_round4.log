@@ -1,0 +1,23 @@
+[PASS] T-D0 smoke 基本LIFO  -> simWorkspace/logs/runner_T-D0_smoke_基本LIFO.log
+[PASS] T-D1 满空边界当拍反压  -> simWorkspace/logs/runner_T-D1_满空边界当拍反压.log
+[PASS] T-D2 occ1同拍槽复用旧值弹出  -> simWorkspace/logs/runner_T-D2_occ1同拍槽复用旧值弹出.log
+[PASS] T-D3 中间水位同拍与边界判定表  -> simWorkspace/logs/runner_T-D3_中间水位同拍与边界判定表.log
+[PASS] T-D4 在途窗口定向S2S3S4  -> simWorkspace/logs/runner_T-D4_在途窗口定向S2S3S4.log
+[PASS] T-D5 稳态吞吐零气泡  -> simWorkspace/logs/runner_T-D5_稳态吞吐零气泡.log
+[PASS] T-D6 中途复位废弃在途  -> simWorkspace/logs/runner_T-D6_中途复位废弃在途.log
+[PASS] T-D7 生成产物readFirst形态  -> simWorkspace/logs/runner_T-D7_生成产物readFirst形态.log
+[PASS] T-R1 约束随机soak seed=1  -> simWorkspace/logs/runner_T-R1_约束随机soak_seed=1.log
+[PASS] T-R1 约束随机soak seed=2  -> simWorkspace/logs/runner_T-R1_约束随机soak_seed=2.log
+[PASS] T-R1 约束随机soak seed=3  -> simWorkspace/logs/runner_T-R1_约束随机soak_seed=3.log
+[PASS] T-R1 约束随机soak seed=4  -> simWorkspace/logs/runner_T-R1_约束随机soak_seed=4.log
+[PASS] T-R1 约束随机soak seed=5  -> simWorkspace/logs/runner_T-R1_约束随机soak_seed=5.log
+[PASS] T-R1 约束随机soak seed=6  -> simWorkspace/logs/runner_T-R1_约束随机soak_seed=6.log
+[PASS] T-R1 约束随机soak seed=7  -> simWorkspace/logs/runner_T-R1_约束随机soak_seed=7.log
+[PASS] T-R1 约束随机soak seed=8  -> simWorkspace/logs/runner_T-R1_约束随机soak_seed=8.log
+[PASS] T-C1 角配置 depth2 N2  -> simWorkspace/logs/runner_T-C1_角配置_depth2_N2.log
+[PASS] T-C1 角配置 depth8 N3  -> simWorkspace/logs/runner_T-C1_角配置_depth8_N3.log
+[PASS] T-C1 角配置 depth8 N4  -> simWorkspace/logs/runner_T-C1_角配置_depth8_N4.log
+[PASS] T-C1 角配置 depth16 N2  -> simWorkspace/logs/runner_T-C1_角配置_depth16_N2.log
+[PASS] T-N1 非法参数elaboration拒绝  -> simWorkspace/logs/runner_T-N1_非法参数elaboration拒绝.log
+[PASS] T-O1 X态观测iverilog  -> simWorkspace/logs/runner_T-O1_X态观测iverilog.log
+PASS T-D0 smoke 基本LIFO\nPASS T-D1 满空边界当拍反压\nPASS T-D2 occ1同拍槽复用旧值弹出\nPASS T-D3 中间水位同拍与边界判定表\nPASS T-D4 在途窗口定向S2S3S4\nPASS T-D5 稳态吞吐零气泡\nPASS T-D6 中途复位废弃在途\nPASS T-D7 生成产物readFirst形态\nPASS T-R1 约束随机soak seed=1\nPASS T-R1 约束随机soak seed=2\nPASS T-R1 约束随机soak seed=3\nPASS T-R1 约束随机soak seed=4\nPASS T-R1 约束随机soak seed=5\nPASS T-R1 约束随机soak seed=6\nPASS T-R1 约束随机soak seed=7\nPASS T-R1 约束随机soak seed=8\nPASS T-C1 角配置 depth2 N2\nPASS T-C1 角配置 depth8 N3\nPASS T-C1 角配置 depth8 N4\nPASS T-C1 角配置 depth16 N2\nPASS T-N1 非法参数elaboration拒绝\nPASS T-O1 X态观测iverilog\n

@@ -1,0 +1,14 @@
+// 逐拍快照（WaveDrom 转录源）：缺陷 2 的填满滞后 + 第 9 笔满态死等段起点
+// 波形：doc/debug_archive/wave/20261211_StreamLifo_t_diag2.fst
+// 运行：wawk doc/debug_archive/wawk/20261211_StreamLifo_tdiag2_cycle.wawk doc/debug_archive/wave/20261211_StreamLifo_t_diag2.fst
+// 输出口径：falling(clk) 直读 = 本周期稳定值 = 下一上升沿采样值；每行一个采样沿
+BEGIN: { var o=0; var pv=0; var pr=0; var pf=0; }
+falling(TOP.clk): {
+  if (TS >= 100 && TS <= 300) {
+    o = TOP.occupancy;
+    pv = TOP.push_valid;
+    pr = TOP.push_ready;
+    pf = TOP.StreamLifoSimEnv.push_fire;
+    printf("ts=%d occ=%d push_v=%d push_r=%d push_f=%d\n", TS, o, pv, pr, pf);
+  }
+}

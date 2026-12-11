@@ -1,0 +1,16 @@
+// 逐拍快照（WaveDrom 转录源）：缺陷 1 的 k=4 等待窗口及前后余量
+// 波形：doc/debug_archive/wave/20261211_StreamLifo_t_diag1.fst
+// 运行：wawk doc/debug_archive/wawk/20261211_StreamLifo_tdiag1_cycle.wawk doc/debug_archive/wave/20261211_StreamLifo_t_diag1.fst
+// 输出口径：falling(clk) 直读 = 本周期稳定值 = 下一上升沿采样值；每行一个采样沿
+BEGIN: { var o=0; var pv=0; var pr=0; var pf=0; var cv=0; var cf=0; }
+falling(TOP.clk): {
+  if (TS >= 190 && TS <= 700) {
+    o = TOP.occupancy;
+    pv = TOP.push_valid;
+    pr = TOP.push_ready;
+    pf = TOP.StreamLifoSimEnv.push_fire;
+    cv = TOP.popCmd_valid;
+    cf = TOP.StreamLifoSimEnv.popCmd_fire;
+    printf("ts=%d occ=%d push_v=%d push_r=%d push_f=%d cmd_v=%d cmd_f=%d\n", TS, o, pv, pr, pf, cv, cf);
+  }
+}

@@ -1,0 +1,15 @@
+// 逐拍快照（WaveDrom 转录源）：证据 2 复位分区 —— 复位沿废弃在途 cmd，账本按复位后增量核算
+// 波形：doc/debug_archive/wave/20261211_StreamLifo_t_d6.fst（回归用例 T-D6，非 Diag）
+// 运行：wawk doc/debug_archive/wawk/20261211_StreamLifo_td6_cycle.wawk doc/debug_archive/wave/20261211_StreamLifo_t_d6.fst
+BEGIN: { var o=0; var rst=0; var sp=0; var pf=0; var cf=0; var rv=0; }
+falling(TOP.clk): {
+  if (TS >= 100 && TS <= 420) {
+    o = TOP.occupancy;
+    rst = TOP.reset;
+    sp = TOP.StreamLifoSimEnv.stack_pointer;
+    pf = TOP.StreamLifoSimEnv.push_fire;
+    cf = TOP.StreamLifoSimEnv.popCmd_fire;
+    rv = TOP.popRsp_valid;
+    printf("ts=%d rst=%d occ=%d sp=%d push_f=%d cmd_f=%d rsp_v=%d\n", TS, rst, o, sp, pf, cf, rv);
+  }
+}

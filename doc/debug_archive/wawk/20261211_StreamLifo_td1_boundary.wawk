@@ -1,0 +1,20 @@
+BEGIN: {
+  var stall=0;
+  var stallBadOcc=0;
+  var cmdBlock=0;
+  var cmdBlockBadOcc=0;
+  var fireFull=0;
+  var fireEmpty=0;
+  var rspNoCmd=0;
+}
+falling(TOP.clk): {
+  if (TOP.push_valid == 1) { if (TOP.push_ready == 0) { stall = stall + 1; if (TOP.occupancy != 8) { stallBadOcc = stallBadOcc + 1; } } }
+  if (TOP.popCmd_valid == 1) { if (TOP.popCmd_ready == 0) { cmdBlock = cmdBlock + 1; if (TOP.occupancy != 0) { cmdBlockBadOcc = cmdBlockBadOcc + 1; } } }
+  if (TOP.StreamLifoSimEnv.push_fire == 1) { if (TOP.occupancy == 8) { fireFull = fireFull + 1; } }
+  if (TOP.StreamLifoSimEnv.popCmd_fire == 1) { if (TOP.occupancy == 0) { fireEmpty = fireEmpty + 1; } }
+}
+END: {
+  print("pushStall cycles:", stall, " of which occ!=depth:", stallBadOcc);
+  print("cmdBlocked cycles:", cmdBlock, " of which occ!=0:", cmdBlockBadOcc);
+  print("push_fire at full:", fireFull, " cmd_fire at empty:", fireEmpty);
+}

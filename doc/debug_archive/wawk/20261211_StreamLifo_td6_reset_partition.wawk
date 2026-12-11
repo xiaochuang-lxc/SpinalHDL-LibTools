@@ -1,0 +1,23 @@
+BEGIN: {
+  var rstSeen=0;
+  var pfPre=0;
+  var pfPost=0;
+  var cfPre=0;
+  var cfPost=0;
+  var rrPre=0;
+  var rrPost=0;
+  var spPostMax=-1;
+}
+falling(TOP.clk): {
+  if (TOP.popRsp_valid == 1) { if (rstSeen == 0) { rrPre = rrPre + 1; } else { rrPost = rrPost + 1; } }
+  if (TOP.StreamLifoSimEnv.popCmd_fire == 1) { if (rstSeen == 0) { cfPre = cfPre + 1; } else { cfPost = cfPost + 1; } }
+  if (TOP.StreamLifoSimEnv.push_fire == 1) { if (rstSeen == 0) { pfPre = pfPre + 1; } else { pfPost = pfPost + 1; } }
+  if (TOP.reset == 1) { rstSeen = 1; }
+  if (rstSeen == 1) { if (TOP.reset == 0) { if (TOP.StreamLifoSimEnv.stack_pointer > spPostMax) { spPostMax = TOP.StreamLifoSimEnv.stack_pointer; } } }
+}
+END: {
+  print("pushFire pre/post:", pfPre, pfPost);
+  print("cmdFire  pre/post:", cfPre, cfPost);
+  print("rspValid pre/post:", rrPre, rrPost);
+  print("stack_pointer max after reset:", spPostMax);
+}

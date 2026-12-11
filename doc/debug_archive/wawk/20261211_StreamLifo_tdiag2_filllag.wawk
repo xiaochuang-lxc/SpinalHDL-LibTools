@@ -1,0 +1,18 @@
+// 证据：缺陷 2（T-C1 `while (io.occupancy.toInt < depth) pushOne(...)` 沿前快照滞后多写一笔）波形侧核对
+// 波形：doc/debug_archive/wave/20261211_StreamLifo_t_diag2.fst（T-DIAG2 复现版，depth=8 N=2）
+// 运行：wawk doc/debug_archive/wawk/20261211_StreamLifo_tdiag2_filllag.wawk doc/debug_archive/wave/20261211_StreamLifo_t_diag2.fst
+// 要证明：
+//   ① push_fire 恰为 depth（第 9 笔从未被接收）
+//   ② 满态 stall 拍（valid&&!ready）全部落在 occupancy==depth，且零「满拍 fire」→ DUT 当拍反压无违例
+//   ③ 死等段时长 = 30 拍（有界化观测值；阻塞版 pushOne 即在此永挂 → 原 T-C1 watchdog）
+BEGIN: { var n=0; var pf=0; var occMax=0; var stall=0; var stallAtFull=0; var fireAtFull=0; var tStall0=0; var o=0; var v=0; var r=0; }
+falling(TOP.clk): {
+  o = TOP.occupancy;
+  v = TOP.push_valid;
+  r = TOP.push_ready;
+  n = n + 1;
+  if (o > occMax) { occMax = o; }
+  if (v == 1 && r == 0) { stall = stall + 1; if (tStall0 == 0) { tStall0 = TS; } if (o == 8) { stallAtFull = stallAtFull + 1; } }
+  if (TOP.StreamLifoSimEnv.push_fire == 1) { pf = pf + 1; if (o == 8) { fireAtFull = fireAtFull + 1; } }
+}
+END: { printf("cycles=%d pushFire=%d occMax=%d fireAtFull=%d\n", n, pf, occMax, fireAtFull); printf("stall(valid&&!ready)=%d of which occ==depth:%d firstStallTS=%d\n", stall, stallAtFull, tStall0); }

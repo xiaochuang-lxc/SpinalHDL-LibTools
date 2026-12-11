@@ -1,0 +1,23 @@
+// 证据：缺陷 1（T-D3 用 push 累计冒充栈内存量）波形侧独立核对
+// 波形：doc/debug_archive/wave/20261211_StreamLifo_t_diag1.fst（T-DIAG1 复现版，depth=8 N=2）
+// 运行：wawk doc/debug_archive/wawk/20261211_StreamLifo_tdiag1_counting.wawk doc/debug_archive/wave/20261211_StreamLifo_t_diag1.fst
+// 要证明的三件事：
+//   ① occupancy 轨迹从未取到 4 / 7 —— buggy 的 waitOcc(4)/waitOcc(7) 等的是不可达值
+//   ② push_fire 与 popCmd_fire 同拍并发的拍数很多 —— 同拍双 fire 净占用 0，故 push 累计 != 栈内存量
+//   ③ pf-cf 差恒等于轨迹末态占用（DUT 侧账自洽，违约不在 DUT）
+BEGIN: { var n=0; var occMax=0; var c4=0; var c7=0; var pf=0; var cf=0; var both=0; var o=0; var p=0; var c=0; var tFirst4=0; var tFirst7=0; var wTot=0; var wEq3=0; var wEq4=0; }
+falling(TOP.clk): {
+  o = TOP.occupancy;
+  n = n + 1;
+  if (o > occMax) { occMax = o; }
+  if (o == 4) { c4 = c4 + 1; if (tFirst4 == 0) { tFirst4 = TS; } }
+  if (o == 7) { c7 = c7 + 1; if (tFirst7 == 0) { tFirst7 = TS; } }
+  // k=4 等待窗口（BUGGY-CHECK k=4 落盘于 t=630，向前推 40 拍 = t 230..620）
+  if (TS >= 230 && TS <= 620) { wTot = wTot + 1; if (o == 3) { wEq3 = wEq3 + 1; } if (o == 4) { wEq4 = wEq4 + 1; } }
+  p = TOP.StreamLifoSimEnv.push_fire;
+  c = TOP.StreamLifoSimEnv.popCmd_fire;
+  if (p == 1) { pf = pf + 1; }
+  if (c == 1) { cf = cf + 1; }
+  if (p == 1 && c == 1) { both = both + 1; }
+}
+END: { printf("cycles=%d occMax=%d cyclesWithOcc4=%d(tFirst=%d) cyclesWithOcc7=%d(tFirst=%d)\n", n, occMax, c4, tFirst4, c7, tFirst7); printf("k4-window: cycles=%d occIs3=%d occIs4=%d\n", wTot, wEq3, wEq4); printf("pushFire=%d cmdFire=%d sameCycleBothFire=%d netOcc(pf-cf)=%d\n", pf, cf, both, pf - cf); }
